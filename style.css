@@ -19,8 +19,11 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
+html { font-size: 17.5px; }
 body {
-  font-family: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+  font-family: "Jua", system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  font-synthesis: none; /* 주아는 원래 굵어서 가짜 굵게를 끔 */
+  letter-spacing: .01em;
   background: var(--paper);
   background-image: radial-gradient(rgba(40, 110, 180, .16) 1.2px, transparent 1.2px);
   background-size: 22px 22px;
