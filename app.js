@@ -21,7 +21,8 @@ const DEFAULT_WEEKLY = [
 ];
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 헷갈리는 0/O, 1/I 제외
 const STU_KEY = 'mn-student';
-const SCHOOL_KEY = 'mn-school'; // 선생님 기기에 학교 이름 기억 (다음 반 만들 때 미리 채움)
+const SCHOOL_KEY = 'mn-school';
+const LAST_ROOM = 'mn-last-room'; // 이 기기에서 마지막으로 들어간 반 (탭을 그냥 닫았을 때 접속 기록 정리용) // 선생님 기기에 학교 이름 기억 (다음 반 만들 때 미리 채움)
 
 let A, F, auth, db; // Firebase 모듈과 인스턴스
 let revealTimer = null;
@@ -69,6 +70,14 @@ const chatCol = (ctx, mode) => F.collection(db, 'rooms', ctx.code, 'students', C
 let failCount = 0, lockUntil = 0;
 
 /* ───────── 공통 도우미 ───────── */
+// 저장한 내용을 이미 가진 자료에 합쳐요 (다시 불러오지 않으려고)
+function mergeDeep(t, p) {
+  for (const [k, v] of Object.entries(p)) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && !v.toMillis) { t[k] = mergeDeep(t[k] && typeof t[k] === 'object' ? t[k] : {}, v); }
+    else t[k] = v;
+  }
+  return t;
+}
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const todayKST = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
 const md = d => { const p = String(d).split('-'); return p.length === 3 ? `${+p[1]}월 ${+p[2]}일` : d; };
@@ -196,6 +205,12 @@ async function boot() {
       if (s.exists() && s.data().name === saved.name) return studentLoad(saved.code, saved.name);
     } catch (e) { /* 아래 첫 화면으로 */ }
   }
+  // [나가기]를 누르지 않고 탭을 닫았던 경우: 앞 친구의 접속 기록을 지워서 다음 사람이 볼 수 없게 해요
+  const last = localStorage.getItem(LAST_ROOM);
+  if (user && user.isAnonymous && last && !saved) {
+    localStorage.removeItem(LAST_ROOM);
+    F.deleteDoc(F.doc(db, 'rooms', last, 'sessions', user.uid)).catch(() => {});
+  }
   home();
 }
 
@@ -218,7 +233,9 @@ function home() {
 async function ensureAnon() {
   if (auth.currentUser && auth.currentUser.isAnonymous) return auth.currentUser;
   if (auth.currentUser) await A.signOut(auth); // 이 기기에 선생님 계정이 로그인돼 있으면 먼저 나감
-  await A.setPersistence(auth, A.browserSessionPersistence); // 탭을 닫으면 자동으로 나가짐
+  // 방문증(익명 계정)은 기기마다 한 번만 받아서 계속 써요. 학교 인터넷 하나에서 1시간에 100장까지만 받을 수 있어서예요.
+  // 누가 쓰는지는 "접속 기록"으로 정해지고, 나가기를 누르면 그 기록을 지워요.
+  await A.setPersistence(auth, A.browserLocalPersistence);
   return (await A.signInAnonymously(auth)).user;
 }
 
@@ -285,6 +302,7 @@ function studentLogin(code, room, message) {
       await F.setDoc(ref, { name, pin, at: F.serverTimestamp() }); // 비밀번호가 틀리면 서버가 거절
       failCount = 0;
       sessionStorage.setItem(STU_KEY, JSON.stringify({ code, name }));
+      localStorage.setItem(LAST_ROOM, code);
       studentLoad(code, name);
     } catch (e) {
       $('btn').disabled = false; $('btn').textContent = '들어가기';
@@ -333,9 +351,10 @@ async function studentLoad(code, name) {
 async function studentLogout(code) {
   clearTimeout(revealTimer);
   stopChat();
+  // 접속 기록만 지워요. 방문증은 이 기기에 남겨 두고 다음 친구가 다시 써요 (다음 친구는 자기 비밀번호로 새로 들어와야 해요)
   try { if (auth.currentUser) await F.deleteDoc(F.doc(db, 'rooms', code, 'sessions', auth.currentUser.uid)); } catch (e) { /* 무시 */ }
   sessionStorage.removeItem(STU_KEY);
-  await A.signOut(auth).catch(() => {});
+  localStorage.removeItem(LAST_ROOM);
   home();
   toast('나갔어요. 다음 친구에게 넘겨줘도 돼요');
 }
@@ -616,7 +635,8 @@ function studentMain(ctx) {
     try {
       await F.setDoc(ref, patch, { merge: true });
       if (okText) toast(okText);
-      studentLoad(ctx.code, ctx.name);
+      mergeDeep(ctx.stu, patch);
+      studentMain(ctx);
     } catch (e) {
       if (box) { box.checked = !box.checked; box.disabled = false; }
       toast(errText(e));
@@ -648,8 +668,9 @@ function studentMain(ctx) {
     const tick = reduce ? null : setInterval(() => { el.textContent = all[i++ % all.length]; }, 80);
     const started = Date.now();
     try {
-      await F.setDoc(ref, { days: { [today]: { mission: pick, done: false, ...(reroll ? { rerolled: true } : {}) } } }, { merge: true });
-      setTimeout(() => { clearInterval(tick); toast(reroll ? '새 미션으로 바꿨어요!' : '오늘의 미션이 정해졌어요!'); studentLoad(ctx.code, ctx.name); },
+      const patch = { days: { [today]: { mission: pick, done: false, ...(reroll ? { rerolled: true } : {}) } } };
+      await F.setDoc(ref, patch, { merge: true });
+      setTimeout(() => { clearInterval(tick); toast(reroll ? '새 미션으로 바꿨어요!' : '오늘의 미션이 정해졌어요!'); mergeDeep(ctx.stu, patch); studentMain(ctx); },
         Math.max(0, (reduce ? 0 : 1400) - (Date.now() - started)));
     } catch (e) {
       clearInterval(tick); $('dailyCard').classList.remove('drawing'); el.textContent = reroll ? t.mission : '?'; btn.disabled = false; btn.innerHTML = label;
@@ -663,15 +684,23 @@ function studentMain(ctx) {
 /* ───────── 학생: 비밀 메시지 ───────── */
 
 // 메인 화면의 "새 메시지" 숫자
+// 마지막으로 본 뒤에 온 메시지만 불러와서 세요 (대화 전체를 매번 불러오지 않게).
+// 한 번 센 숫자는 기억해 두고, 메시지 화면에 다녀왔을 때만 다시 세요.
 async function showUnread(ctx) {
+  if (!ctx.unread) {
+    ctx.unread = {};
+    for (const mode of ['target', 'santa']) {
+      try {
+        const seen = (ctx.stu.seen || {})[mode] || 0;
+        const q = F.query(chatCol(ctx, mode), F.where('at', '>', F.Timestamp.fromMillis(seen)));
+        const snap = await F.getDocs(q);
+        ctx.unread[mode] = snap.docs.filter(d => d.data().dir !== CHAT[mode].mine).length;
+      } catch (e) { ctx.unread[mode] = 0; /* 숫자는 못 보여도 괜찮음 */ }
+    }
+  }
   for (const mode of ['target', 'santa']) {
-    try {
-      const seen = (ctx.stu.seen || {})[mode] || 0;
-      const snap = await F.getDocs(chatCol(ctx, mode));
-      const n = snap.docs.filter(d => d.data().dir !== CHAT[mode].mine && atMs(d) > seen).length;
-      const el = $('bd-' + mode);
-      if (el && n) { el.textContent = `새 메시지 ${n}`; el.hidden = false; }
-    } catch (e) { /* 숫자는 못 보여도 괜찮음 */ }
+    const el = $('bd-' + mode), n = ctx.unread[mode];
+    if (el && n) { el.textContent = `새 메시지 ${n}`; el.hidden = false; }
   }
 }
 
@@ -685,6 +714,10 @@ const EMOS = [
   { id: 'hi', img: 'bandi', text: '반가워!', pixel: true },
 ];
 const EMO = Object.fromEntries(EMOS.map(e => [e.id, e]));
+// 비밀 메시지는 하루에 3번까지 (두 방을 합쳐서). 숫자를 바꾸면 보안 규칙의 3도 같이 바꿔야 해요.
+const MSG_LIMIT = 3;
+const kstDay = () => Math.floor((Date.now() + 9 * 3600e3) / 864e5); // 한국 날짜 번호
+const msgUsed = stu => (stu.msgDay === kstDay() ? stu.msgCount || 0 : 0);
 // 받은 메시지에 남기는 반응 (id는 보안 규칙의 목록과 같아야 해요)
 const REACTS = [
   { id: 'love', icon: '💖', text: '고마워' },
@@ -708,6 +741,7 @@ function studentChat(ctx, mode) {
     <div class="card">
       <p class="hint">${c.hint}</p>
       <div class="chat" id="list" aria-live="polite"><p class="hint" style="margin:0">불러오는 중…</p></div>
+      <p class="msg-left" id="msgLeft" aria-live="polite"></p>
       <form id="f">
         <textarea id="txt" maxlength="200" placeholder="따뜻한 말을 적어 봐요" style="min-height:90px"></textarea>
         <div class="emo-panel" id="emoPanel" hidden>
@@ -724,7 +758,7 @@ function studentChat(ctx, mode) {
       </form>
       <p class="hint" style="margin:10px 0 0">👀 선생님도 메시지를 볼 수 있어요. 고운 말만 써요.</p>
     </div>`;
-  $('back').onclick = () => studentLoad(ctx.code, ctx.name);
+  $('back').onclick = () => { stopChat(); ctx.unread = null; studentMain(ctx); };
   const txt = $('txt'), panel = $('emoPanel'), emoBtn = $('emoBtn');
   const count = () => { $('cnt').textContent = `${txt.value.length} / 200`; };
   txt.oninput = count;
@@ -746,15 +780,41 @@ function studentChat(ctx, mode) {
   });
 
   const col = chatCol(ctx, mode);
+  // 오늘 남은 횟수 보여 주기. 다 쓰면 보내기를 막아요 (반응 남기기는 계속 돼요)
+  const meRef = F.doc(db, 'rooms', ctx.code, 'students', ctx.name);
+  const showLeft = () => {
+    const left = Math.max(0, MSG_LIMIT - msgUsed(ctx.stu));
+    const box = $('msgLeft');
+    if (!box) return;
+    box.classList.toggle('none', !left);
+    box.innerHTML = left ? `✉️ 오늘 보낼 수 있는 메시지 <b>${left}번</b> 남았어요 <span class="sub">(하루 ${MSG_LIMIT}번)</span>`
+      : '🌙 오늘 보낼 메시지를 다 썼어요. 내일 또 보내요! <span class="sub">(받은 메시지에 반응은 남길 수 있어요)</span>';
+    [txt, $('send'), emoBtn].forEach(el => { el.disabled = !left; });
+    if (!left) setPanel(false);
+  };
   const send = async (data, btn) => {
     if (btn) btn.disabled = true;
     try {
-      await F.addDoc(col, { dir: c.mine, at: F.serverTimestamp(), ...data });
-      toast('보냈어요 💌');
+      // 다른 기기에서 보냈을 수도 있으니 내 기록을 한 번 새로 확인해요
+      const me = await F.getDoc(meRef);
+      if (me.exists()) Object.assign(ctx.stu, { msgDay: me.data().msgDay, msgCount: me.data().msgCount });
+      const used = msgUsed(ctx.stu);
+      if (used >= MSG_LIMIT) { toast('오늘은 메시지를 다 보냈어요'); return false; }
+      const day = kstDay();
+      const b = F.writeBatch(db);
+      b.set(F.doc(col), { dir: c.mine, at: F.serverTimestamp(), ...data });
+      b.set(meRef, { msgDay: day, msgCount: used + 1 }, { merge: true }); // 보안 규칙이 이 숫자를 함께 확인해요
+      await b.commit();
+      Object.assign(ctx.stu, { msgDay: day, msgCount: used + 1 });
+      const left = MSG_LIMIT - used - 1;
+      toast(left ? `보냈어요 💌 오늘 ${left}번 남았어요` : '보냈어요 💌 오늘 메시지는 여기까지!');
       return true;
-    } catch (e) { toast(errText(e)); return false; }
-    finally { if (btn) btn.disabled = false; }
+    } catch (e) {
+      toast(String(e.code || '').includes('permission-denied') ? '오늘은 메시지를 더 보낼 수 없어요' : errText(e));
+      return false;
+    } finally { if (btn) btn.disabled = false; showLeft(); }
   };
+  showLeft();
   panel.querySelectorAll('[data-emo]').forEach(b => {
     b.onclick = async () => { if (await send({ text: '', emo: b.dataset.emo }, b)) { setPanel(false); emoBtn.focus(); } };
   });
@@ -780,7 +840,7 @@ function studentChat(ctx, mode) {
     b.commit().catch(() => {});
   };
   document.addEventListener('visibilitychange', markRead);
-  const off = F.onSnapshot(F.query(col, F.orderBy('at')), snap => {
+  const off = F.onSnapshot(F.query(col, F.orderBy('at'), F.limitToLast(50)), snap => {
     const list = $('list');
     if (!list) return;
     if (!snap.size) { list.innerHTML = '<p class="hint" style="margin:0">아직 메시지가 없어요. 먼저 보내 볼까요?</p>'; return; }
@@ -1206,8 +1266,9 @@ async function teacherRoom(code) {
     sec.forEach(d => { secrets[d.id] = d.data().pin; });
     stu.forEach(d => { students[d.id] = d.data(); });
     // 학생별 칭찬 스티커 개수
-    const stk = await Promise.all((room.students || []).map(n => F.getDocs(F.collection(db, 'rooms', code, 'students', n, 'stickers')).catch(() => null)));
-    stk.forEach((s, i) => { stickerCount[room.students[i]] = s ? s.size : 0; });
+    // 스티커를 하나하나 불러오지 않고 개수만 세요 (읽기 횟수 절약)
+    const stk = await Promise.all((room.students || []).map(n => F.getCountFromServer(F.collection(db, 'rooms', code, 'students', n, 'stickers')).then(c => c.data().count).catch(() => 0)));
+    stk.forEach((c, i) => { stickerCount[room.students[i]] = c; });
   } catch (e) {
     app.innerHTML = `<div class="msg">${esc(errText(e))}</div>`;
     return;

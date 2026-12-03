@@ -426,3 +426,7 @@ button.rx[aria-pressed="true"] { background: var(--sun); color: var(--ink); box-
 .draw-head { justify-content: space-between; margin-bottom: 8px; }
 .draw-head .ghost { width: auto; }
 #openDraw { width: auto; }
+/* 비밀 메시지 하루 3번 */
+.msg-left { margin: 0 0 8px; padding: 8px 12px; border-radius: 12px; background: var(--lime-soft); border: 2px solid var(--ink); font-size: .95rem; }
+.msg-left.none { background: #eee8dc; }
+#f textarea:disabled { background: #f3efe6; cursor: not-allowed; }
