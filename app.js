@@ -889,6 +889,128 @@ async function teacherHome() {
   };
 }
 
+/* ───────── 비밀번호 PDF 내려받기 ─────────
+   외부 프로그램 없이 브라우저 캔버스로 A4 쪽을 그린 뒤, 그 그림들을 PDF 파일 하나로 묶어요.
+   비밀번호는 선생님 컴퓨터 밖으로 나가지 않아요. */
+const PDF_W = 1240, PDF_H = 1754; // A4 (약 150dpi)
+const pdfFont = (px, fam = 'Jua') => `${px}px "${fam}", "Malgun Gothic", sans-serif`;
+function pdfPage() {
+  const c = document.createElement('canvas');
+  c.width = PDF_W; c.height = PDF_H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, PDF_W, PDF_H);
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  return [c, g];
+}
+// 칸보다 글이 길면 글씨를 줄여서 맞춰요
+function pdfText(g, text, x, y, px, maxW, fam, color = '#161616') {
+  let p = px;
+  g.font = pdfFont(p, fam);
+  while (g.measureText(text).width > maxW && p > 12) { p -= 2; g.font = pdfFont(p, fam); }
+  g.fillStyle = color;
+  g.fillText(text, x, y);
+}
+function pdfImg(src) {
+  return new Promise(ok => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ok(null); i.src = src; });
+}
+
+async function pinPdfPages({ title, code, names, secrets }) {
+  // 구글 글꼴은 글자를 나눠서 받아요: PDF에 쓸 글자를 미리 모두 받아 둬야 다른 글꼴로 섞이지 않아요
+  const chars = [...new Set([title, code, ...names, ...Object.values(secrets), '0123456789-/ ·—!',
+    '마니또 비밀번호 명단 입장 코드 선생님 보관용 학생에게 보여 주지 마세요 번호 이름 나의 다른 친구에게 절대'].join(''))].join('');
+  await Promise.all([document.fonts.load(pdfFont(40), chars), document.fonts.load(pdfFont(40, 'Black Han Sans'), chars)]).catch(() => {});
+  const rimi = await pdfImg('img/rimi.webp');
+  const pages = [];
+  const pinOf = n => secrets[n] || '----';
+
+  // ① 선생님 보관용 명단 (한 쪽에 2줄 × 22명)
+  const PER_COL = 22, PER_PAGE = PER_COL * 2, ROW = 62, TOP = 260;
+  const cols = [{ x: 90, w: 500 }, { x: 650, w: 500 }];
+  const total = Math.max(1, Math.ceil(names.length / PER_PAGE));
+  for (let p = 0; p < total; p++) {
+    const [c, g] = pdfPage();
+    pdfText(g, `${title} 마니또 비밀번호 명단`, PDF_W / 2, 110, 56, PDF_W - 160, 'Black Han Sans');
+    pdfText(g, `입장 코드 ${code}  ·  선생님 보관용 — 학생에게 보여 주지 마세요`, PDF_W / 2, 178, 28, PDF_W - 160, 'Jua', '#a4243f');
+    const chunk = names.slice(p * PER_PAGE, (p + 1) * PER_PAGE);
+    cols.forEach((col, ci) => {
+      const list = chunk.slice(ci * PER_COL, (ci + 1) * PER_COL);
+      if (!list.length) return;
+      const cx = [col.x + 50, col.x + 230, col.x + 420]; // 번호, 이름, 비밀번호 칸 가운데
+      g.fillStyle = '#fff3b8'; g.fillRect(col.x, TOP, col.w, ROW);
+      g.strokeStyle = '#161616'; g.lineWidth = 3; g.strokeRect(col.x, TOP, col.w, ROW * (list.length + 1));
+      ['번호', '이름', '비밀번호'].forEach((h, k) => pdfText(g, h, cx[k], TOP + ROW / 2, 28, 160, 'Jua'));
+      list.forEach((n, r) => {
+        const y = TOP + ROW * (r + 1);
+        g.strokeStyle = '#cfc6b4'; g.lineWidth = 1.5;
+        g.beginPath(); g.moveTo(col.x, y); g.lineTo(col.x + col.w, y); g.stroke();
+        pdfText(g, String(p * PER_PAGE + ci * PER_COL + r + 1), cx[0], y + ROW / 2, 26, 80, 'Jua', '#6b6455');
+        pdfText(g, n, cx[1], y + ROW / 2, 32, 200, 'Jua');
+        pdfText(g, pinOf(n), cx[2], y + ROW / 2, 36, 140, 'Black Han Sans');
+      });
+    });
+    pdfText(g, `${p + 1} / ${total}`, PDF_W / 2, PDF_H - 50, 22, 300, 'Jua', '#8a8270');
+    pages.push(c);
+  }
+
+  // ② 오려서 나눠 주는 쪽지 (한 쪽에 3칸 × 4줄 = 12명)
+  const M = 70, SW = (PDF_W - M * 2) / 3, SH = (PDF_H - M * 2) / 4;
+  for (let s = 0; s < names.length; s += 12) {
+    const [c, g] = pdfPage();
+    names.slice(s, s + 12).forEach((n, k) => {
+      const x = M + (k % 3) * SW, y = M + Math.floor(k / 3) * SH, mx = x + SW / 2;
+      g.setLineDash([14, 10]); g.strokeStyle = '#9a9a9a'; g.lineWidth = 2; g.strokeRect(x, y, SW, SH); g.setLineDash([]);
+      if (rimi) { const ih = 74, iw = ih * rimi.width / rimi.height; g.drawImage(rimi, mx - iw / 2, y + 30, iw, ih); }
+      pdfText(g, `${title} 마니또`, mx, y + 136, 28, SW - 40, 'Jua');
+      pdfText(g, n, mx, y + 196, 56, SW - 40, 'Black Han Sans');
+      pdfText(g, `입장 코드 ${code} · 나의 비밀번호`, mx, y + 254, 24, SW - 30, 'Jua', '#555');
+      pdfText(g, pinOf(n).split('').join(' '), mx, y + 316, 80, SW - 40, 'Black Han Sans');
+      pdfText(g, '다른 친구에게 절대 보여 주지 마세요!', mx, y + 372, 22, SW - 30, 'Jua', '#a4243f');
+    });
+    pages.push(c);
+  }
+  return pages;
+}
+
+// 캔버스 그림(JPEG)들을 한 쪽씩 담은 PDF 파일 만들기
+async function canvasesToPdf(canvases) {
+  const imgs = [];
+  for (const c of canvases) {
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+    imgs.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: c.width, h: c.height });
+  }
+  const enc = new TextEncoder(), parts = [], offs = [];
+  let len = 0;
+  const add = x => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); len += b.length; };
+  const obj = (num, body) => { offs[num] = len; add(`${num} 0 obj\n`); body(); add('\nendobj\n'); };
+  const W = 595.28, H = 841.89; // A4 (pt)
+  add('%PDF-1.4\n'); add(new Uint8Array([37, 226, 227, 207, 211, 10]));
+  obj(1, () => add('<< /Type /Catalog /Pages 2 0 R >>'));
+  obj(2, () => add(`<< /Type /Pages /Count ${imgs.length} /Kids [${imgs.map((_, i) => `${3 + 3 * i} 0 R`).join(' ')}] >>`));
+  imgs.forEach((im, i) => {
+    const p = 3 + 3 * i, draw = `q ${W} 0 0 ${H} 0 0 cm /Im${i} Do Q`;
+    obj(p, () => add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im${i} ${p + 2} 0 R >> >> /Contents ${p + 1} 0 R >>`));
+    obj(p + 1, () => { add(`<< /Length ${draw.length} >>\nstream\n`); add(draw); add('\nendstream'); });
+    obj(p + 2, () => {
+      add(`<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${im.bytes.length} >>\nstream\n`);
+      add(im.bytes); add('\nendstream');
+    });
+  });
+  const count = 3 + 3 * imgs.length, xref = len;
+  add(`xref\n0 ${count}\n0000000000 65535 f \n`);
+  for (let k = 1; k < count; k++) add(`${String(offs[k]).padStart(10, '0')} 00000 n \n`);
+  add(`trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+
+async function downloadPinPdf(info) {
+  const blob = await canvasesToPdf(await pinPdfPages(info));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${info.title} 마니또 비밀번호.pdf`.replace(/[\\/:*?"<>|]/g, '');
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
 /* ───────── 마니또 짝 정하기 (선생님) ─────────
    짝 = { 챙기는 학생: 챙김 받는 친구 }. 모두가 한 명을 챙기고, 한 명에게 챙김을 받아야 해요. */
 function shuffle(arr) {
@@ -1154,7 +1276,8 @@ async function teacherRoom(code) {
         <h2 style="margin:0">학생 현황</h2>
         <div class="row"><button class="ghost small" id="showMn" aria-pressed="false" title="TV에 띄울 때 아이들이 보지 않게 평소에는 가려져 있어요">마니또 보기</button>
           <button class="ghost small" id="showPins" aria-pressed="false">비밀번호 보기</button>
-          <button class="ghost small" id="print">비밀번호 쪽지 인쇄</button></div></div>
+          <button class="ghost small" id="print">비밀번호 쪽지 인쇄</button>
+          <button class="ghost small" id="pinPdf" title="선생님 보관용 명단과 오려서 나눠 줄 쪽지가 담긴 PDF 파일을 내려받아요">📄 비밀번호 PDF</button></div></div>
       ${names.length ? `<div class="table-wrap"><table>
         <thead><tr><th>이름</th><th>비밀번호</th><th>마니또</th><th>오늘의 미션 (${esc(md(today))})</th><th>도장</th><th>이번 주</th><th>칭찬</th><th>관리</th></tr></thead>
         <tbody>${names.map(rowHtml).join('')}</tbody></table></div>`
@@ -1420,6 +1543,18 @@ async function teacherRoom(code) {
       el.textContent = on ? (el.dataset.pin || '없음') : '●●●●';
       el.classList.toggle('pin-hidden', !on);
     });
+  };
+
+  $('pinPdf').onclick = async () => {
+    if (!names.length) return toast('학생이 없어요');
+    if (!confirm('학생 비밀번호가 담긴 PDF 파일을 내려받을까요?\n선생님 보관용 명단과 오려서 나눠 줄 쪽지가 들어 있어요.\n학생이나 다른 사람에게 파일을 보내지 말고, 다 쓰면 지워 주세요.')) return;
+    const b = $('pinPdf');
+    b.disabled = true; b.textContent = 'PDF 만드는 중…';
+    try {
+      await downloadPinPdf({ title: [room.school, room.name].filter(Boolean).join(' '), code, names, secrets });
+      toast('PDF를 내려받았어요. 다운로드 폴더를 확인해 주세요 📄');
+    } catch (e) { toast('PDF를 만들지 못했어요. 다시 해 주세요'); }
+    b.disabled = false; b.textContent = '📄 비밀번호 PDF';
   };
 
   $('print').onclick = async () => {
