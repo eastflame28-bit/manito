@@ -418,3 +418,11 @@ button.rx[aria-pressed="true"] { background: var(--sun); color: var(--ink); box-
 @media (prefers-reduced-motion: reduce) { button.rx[aria-pressed="true"] { animation: none; } }
 /* 첫 화면 맨 아래 제작자 표시 */
 .credit { text-align: center; margin: 28px 0 8px; font-size: .78rem; color: var(--muted); letter-spacing: .02em; }
+/* 마니또 짝 정하기 창 (머리글 버튼으로 열어요) */
+.draw-modal[hidden] { display: none; }
+.draw-modal { align-items: flex-start; }
+.modal-card.draw-panel { width: min(760px, 100%); background: var(--lime-soft); text-align: left; animation: drop .6s both; }
+.draw-panel .char { right: 70px; top: -44px; width: 84px; }
+.draw-head { justify-content: space-between; margin-bottom: 8px; }
+.draw-head .ghost { width: auto; }
+#openDraw { width: auto; }

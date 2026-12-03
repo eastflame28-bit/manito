@@ -943,7 +943,7 @@ function setupDraw({ code, names, students, roomRef, reload }) {
   const resultTable = () => `<div class="table-wrap"><table class="pair-table">
       <thead><tr><th>챙기는 학생</th><th></th><th>챙김 받는 친구 (마니또)</th></tr></thead>
       <tbody>${names.map(n => `<tr><td><b>${esc(n)}</b></td><td aria-hidden="true">→</td><td>${mnSpan(pairs[n])}</td></tr>`).join('')}</tbody></table></div>
-    <p class="hint" style="margin:8px 0 0">결과는 아이들이 보지 않게 가려져 있어요. <b>●●●</b>을 누르면 그 이름만 보이고, 위 <b>학생 현황</b>의 [마니또 보기]를 누르면 모두 보여요.</p>`;
+    <p class="hint" style="margin:8px 0 0">결과는 아이들이 보지 않게 가려져 있어요. <b>●●●</b>을 누르면 그 이름이 보이고, 한 번 더 누르면 다시 가려져요.</p>`;
 
   const renderSend = () => {
     const err = ready && Object.values(pairs).some(Boolean) ? checkPairs(names, pairs) : '';
@@ -1069,6 +1069,7 @@ function setupDraw({ code, names, students, roomRef, reload }) {
 
 async function teacherRoom(code) {
   setWide(true);
+  document.body.style.overflow = '';
   app.innerHTML = LOADING;
   let room, secrets = {}, students = {};
   const stickerCount = {};
@@ -1120,7 +1121,7 @@ async function teacherRoom(code) {
 
   app.innerHTML = `
     <header><div>${room.school ? `<div class="sub school-line">🏫 ${esc(room.school)}</div>` : ''}<h1><img class="pixel" src="img/bandi.webp" alt="">${esc(room.name)}</h1><div class="sub">학생 ${names.length}명 · 마니또 등록 ${regCount}명 · 오늘 미션 완료 ${todayDone}명 · 이번 주 미션 완료 ${weekDone}명</div></div>
-      <div class="head-right"><button class="ghost small" id="reload">새로 고침</button><button class="ghost small" id="back">내 반 목록</button></div></header>
+      <div class="head-right"><button class="primary small" id="openDraw" aria-haspopup="dialog">🎲 마니또 짝 정하기</button><button class="ghost small" id="reload">새로 고침</button><button class="ghost small" id="back">내 반 목록</button></div></header>
 
     <div class="grid2">
       <div class="card"><h2>학생 입장 코드</h2>
@@ -1160,7 +1161,10 @@ async function teacherRoom(code) {
                      : '<p class="hint" style="margin:0">아직 학생이 없어요. 아래에서 명단을 넣어 주세요.</p>'}
     </div>
 
-    <div class="card has-char lime" id="drawCard">${CH('bani')}<h2>🎲 마니또 짝 정하기</h2>
+    <div class="modal draw-modal" id="drawModal" hidden>
+     <div class="modal-card draw-panel" id="drawCard" role="dialog" aria-modal="true" aria-labelledby="drawTitle">${CH('bani')}
+      <div class="row draw-head"><h2 id="drawTitle" style="margin:0">🎲 마니또 짝 정하기</h2>
+        <button class="ghost small" id="closeDraw" aria-label="닫기">✕ 닫기</button></div>
       <p class="hint">모든 학생이 친구 한 명을 몰래 챙기고, 또 한 명에게 챙김을 받아요.
         짝을 정한 다음 <b>학생들에게 보내기</b>를 눌러야 학생 화면에 나타나요.</p>
       <div class="row mode-tabs" role="group" aria-label="짝 정하는 방법">
@@ -1169,6 +1173,7 @@ async function teacherRoom(code) {
       </div>
       <div id="drawBody"></div>
       <div id="drawSendBox"></div>
+     </div>
     </div>
 
     <div class="card has-char sun" id="sendCard">${CH('rimi', 'wiggle')}<h2>📢 메시지 · 🌟 칭찬 스티커</h2>
@@ -1372,6 +1377,22 @@ async function teacherRoom(code) {
   };
 
   setupDraw({ code, names, students, roomRef, reload });
+  // 마니또 짝 정하기 창: 머리글 버튼으로 열고, ✕ · Esc · 바깥 누르기로 닫아요
+  const drawModal = $('drawModal');
+  const closeDraw = () => {
+    if (drawModal.hidden) return;
+    drawModal.hidden = true; document.body.style.overflow = '';
+    document.removeEventListener('keydown', drawKey);
+    $('openDraw').focus();
+  };
+  const drawKey = e => { if (e.key === 'Escape') closeDraw(); };
+  $('openDraw').onclick = () => {
+    drawModal.hidden = false; document.body.style.overflow = 'hidden';
+    document.addEventListener('keydown', drawKey);
+    $('closeDraw').focus();
+  };
+  $('closeDraw').onclick = closeDraw;
+  drawModal.onclick = e => { if (e.target === drawModal) closeDraw(); };
 
   document.querySelectorAll('[data-days]').forEach(b => {
     b.onclick = async () => {
@@ -1446,7 +1467,7 @@ async function teacherRoom(code) {
       const n = b.dataset.name, act = b.dataset.act;
       try {
         if (act === 'reset') {
-          if (!confirm(`${n} 학생의 마니또 등록을 지울까요?\n${room.assignMode === 'teacher' ? '아래 [마니또 짝 정하기]에서 새 짝을 정해 보내 주세요.' : '학생이 다음에 들어오면 마니또를 다시 골라요.'} (미션 기록은 남아요)`)) return;
+          if (!confirm(`${n} 학생의 마니또 등록을 지울까요?\n${room.assignMode === 'teacher' ? '위쪽 [🎲 마니또 짝 정하기] 버튼에서 새 짝을 정해 보내 주세요.' : '학생이 다음에 들어오면 마니또를 다시 골라요.'} (미션 기록은 남아요)`)) return;
           await F.setDoc(F.doc(db, 'rooms', code, 'students', n), { manito: null }, { merge: true });
           toast('마니또 등록을 지웠어요');
         } else if (act === 'pin') {
