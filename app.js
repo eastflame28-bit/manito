@@ -674,6 +674,23 @@ async function showUnread(ctx) {
   }
 }
 
+// 캐릭터 이모티콘: 누르면 바로 보내져요 (id는 보안 규칙의 목록과 같아야 해요)
+const EMOS = [
+  { id: 'thanks', img: 'rimi', text: '고마워!' },
+  { id: 'cheer', img: 'oli', text: '힘내!' },
+  { id: 'best', img: 'bani', text: '최고야!' },
+  { id: 'play', img: 'friends', text: '같이 놀자!' },
+  { id: 'secret', img: 'didi', text: '비밀이야!', pixel: true },
+  { id: 'hi', img: 'bandi', text: '반가워!', pixel: true },
+];
+const EMO = Object.fromEntries(EMOS.map(e => [e.id, e]));
+// 글에 넣는 그림 문자
+const EMOJI = ['😊', '😄', '😆', '🥰', '😍', '🤗', '🥹', '😮', '🤫', '😎', '👍', '👏', '🙌', '💪', '🙏', '✌️', '✨', '🌟', '🎉', '🎁', '💌', '💖', '🧡', '💛', '💚', '💙', '🍀', '🌈', '☀️', '🍫'];
+const emoHtml = id => {
+  const e = EMO[id];
+  return e ? `<div class="emo-msg"><img class="${e.pixel ? 'pixel' : ''}" src="img/${e.img}.webp" alt=""><span>${esc(e.text)}</span></div>` : '';
+};
+
 function studentChat(ctx, mode) {
   stopChat();
   const c = CHAT[mode];
@@ -683,50 +700,96 @@ function studentChat(ctx, mode) {
       <p class="hint">${c.hint}</p>
       <div class="chat" id="list" aria-live="polite"><p class="hint" style="margin:0">불러오는 중…</p></div>
       <form id="f">
-        <textarea id="txt" maxlength="200" placeholder="따뜻한 말을 적어 봐요" style="min-height:90px" required></textarea>
+        <textarea id="txt" maxlength="200" placeholder="따뜻한 말을 적어 봐요" style="min-height:90px"></textarea>
+        <div class="emo-panel" id="emoPanel" hidden>
+          <div class="emo-title">캐릭터 이모티콘 <span class="sub">누르면 바로 보내져요</span></div>
+          <div class="emo-chars">${EMOS.map(e => `<button type="button" class="emo-char" data-emo="${e.id}" aria-label="${esc(e.text)} 이모티콘 보내기">
+            <img class="${e.pixel ? 'pixel' : ''}" src="img/${e.img}.webp" alt=""><span>${esc(e.text)}</span></button>`).join('')}</div>
+          <div class="emo-title">그림 문자 <span class="sub">누르면 글에 들어가요</span></div>
+          <div class="emo-grid">${EMOJI.map(e => `<button type="button" class="emo-one" data-emoji="${e}" aria-label="${e} 넣기">${e}</button>`).join('')}</div>
+        </div>
         <div class="row" style="justify-content:space-between;margin-top:8px">
-          <span class="stat" id="cnt">0 / 200</span>
+          <div class="row"><button type="button" class="ghost small" id="emoBtn" aria-expanded="false" aria-controls="emoPanel">😊 이모티콘</button>
+            <span class="stat" id="cnt">0 / 200</span></div>
           <button class="primary" style="width:auto" id="send">보내기</button></div>
       </form>
       <p class="hint" style="margin:10px 0 0">👀 선생님도 메시지를 볼 수 있어요. 고운 말만 써요.</p>
     </div>`;
   $('back').onclick = () => studentLoad(ctx.code, ctx.name);
-  const txt = $('txt');
-  txt.oninput = () => { $('cnt').textContent = `${txt.value.length} / 200`; };
+  const txt = $('txt'), panel = $('emoPanel'), emoBtn = $('emoBtn');
+  const count = () => { $('cnt').textContent = `${txt.value.length} / 200`; };
+  txt.oninput = count;
   txt.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('f').requestSubmit(); };
   txt.focus();
 
+  // 이모티콘 창 열고 닫기
+  const setPanel = open => { panel.hidden = !open; emoBtn.setAttribute('aria-expanded', String(open)); };
+  emoBtn.onclick = () => { setPanel(panel.hidden); if (!panel.hidden) panel.querySelector('button').focus(); };
+  panel.onkeydown = e => { if (e.key === 'Escape') { setPanel(false); emoBtn.focus(); } };
+  panel.querySelectorAll('[data-emoji]').forEach(b => {
+    b.onclick = () => {
+      const e = b.dataset.emoji, s = txt.selectionStart ?? txt.value.length, t = txt.selectionEnd ?? s;
+      if (txt.value.length + e.length > 200) return toast('200자까지 쓸 수 있어요');
+      txt.value = txt.value.slice(0, s) + e + txt.value.slice(t);
+      txt.selectionStart = txt.selectionEnd = s + e.length;
+      count();
+    };
+  });
+
   const col = chatCol(ctx, mode);
-  chatOff = F.onSnapshot(F.query(col, F.orderBy('at')), snap => {
+  const send = async (data, btn) => {
+    if (btn) btn.disabled = true;
+    try {
+      await F.addDoc(col, { dir: c.mine, at: F.serverTimestamp(), ...data });
+      toast('보냈어요 💌');
+      return true;
+    } catch (e) { toast(errText(e)); return false; }
+    finally { if (btn) btn.disabled = false; }
+  };
+  panel.querySelectorAll('[data-emo]').forEach(b => {
+    b.onclick = async () => { if (await send({ text: '', emo: b.dataset.emo }, b)) { setPanel(false); emoBtn.focus(); } };
+  });
+
+  let pendingRead = [];
+  const markRead = () => {
+    if (!pendingRead.length || document.visibilityState !== 'visible') return;
+    const b = F.writeBatch(db);
+    pendingRead.forEach(r => b.update(r, { readAt: F.serverTimestamp() }));
+    pendingRead = [];
+    b.commit().catch(() => {});
+  };
+  document.addEventListener('visibilitychange', markRead);
+  const off = F.onSnapshot(F.query(col, F.orderBy('at')), snap => {
     const list = $('list');
     if (!list) return;
     if (!snap.size) { list.innerHTML = '<p class="hint" style="margin:0">아직 메시지가 없어요. 먼저 보내 볼까요?</p>'; return; }
     let lastIn = 0;
+    const unread = [];
     list.innerHTML = snap.docs.map(d => {
-      const m = d.data(), ms = atMs(d), mine = m.dir === c.mine;
-      if (!mine) lastIn = Math.max(lastIn, ms);
-      return `<div class="bubble ${mine ? 'me' : 'them'}"><div class="who">${mine ? c.me : c.other} · ${esc(hm(ms))}</div><div>${esc(m.text)}</div></div>`;
+      const m = d.data({ serverTimestamps: 'estimate' }), ms = atMs(d), mine = m.dir === c.mine;
+      if (!mine) { lastIn = Math.max(lastIn, ms); if (!m.readAt) unread.push(d.ref); }
+      const read = mine ? `<div class="read${m.readAt ? ' on' : ''}">${m.readAt ? `✓ 읽음 · ${esc(hm(m.readAt.toMillis()))}` : '아직 안 읽음'}</div>` : '';
+      return `<div class="bubble ${mine ? 'me' : 'them'}${m.emo && !m.text ? ' emo-only' : ''}"><div class="who">${mine ? c.me : c.other} · ${esc(hm(ms))}</div>${emoHtml(m.emo)}${m.text ? `<div class="txt">${esc(m.text)}</div>` : ''}${read}</div>`;
     }).join('');
     list.scrollTop = list.scrollHeight;
-    // 읽음 표시 저장 (메인 화면의 "새 메시지" 숫자를 없애려고)
+    // 받은 메시지에 "읽음" 표시 (보낸 친구 화면에 ✓ 읽음이 떠요). 화면을 보고 있을 때만.
+    pendingRead = unread;
+    markRead();
+    // 메인 화면의 "새 메시지" 숫자를 없애려고 내 기록에도 저장
     const seen = (ctx.stu.seen || {})[mode] || 0;
     if (lastIn > seen) {
       ctx.stu.seen = { ...(ctx.stu.seen || {}), [mode]: lastIn };
       F.setDoc(F.doc(db, 'rooms', ctx.code, 'students', ctx.name), { seen: { [mode]: lastIn } }, { merge: true }).catch(() => {});
     }
   }, e => { const list = $('list'); if (list) list.innerHTML = `<div class="msg">${esc(errText(e))}</div>`; });
+  chatOff = () => { off(); document.removeEventListener('visibilitychange', markRead); };
 
   $('f').onsubmit = async ev => {
     ev.preventDefault();
     const text = txt.value.trim();
-    if (!text) return;
-    $('send').disabled = true;
-    try {
-      await F.addDoc(col, { dir: c.mine, text, at: F.serverTimestamp() });
-      txt.value = ''; $('cnt').textContent = '0 / 200';
-      toast('보냈어요 💌');
-    } catch (e) { toast(errText(e)); }
-    $('send').disabled = false; txt.focus();
+    if (!text) { toast('메시지를 적거나 이모티콘을 골라 주세요'); return txt.focus(); }
+    if (await send({ text }, $('send'))) { txt.value = ''; count(); setPanel(false); }
+    txt.focus();
   };
 }
 
@@ -1148,11 +1211,12 @@ async function teacherRoom(code) {
     const pair = m.dir === 'fromSanta' ? `${show(from)} <span class="sub">(마니또)</span> → ${show(to)}` : `${show(from)} → ${show(to)} <span class="sub">(마니또)</span>`;
     const isSent = m.dir === 'fromSanta' ? m.owner !== me : m.owner === me;
     const kind = me ? `<td>${isSent ? '<span class="io out">📤 보냄</span>' : '<span class="io in">📥 받음</span>'}</td>` : '';
-    return `<tr>${kind}<td>${esc(hm(m.ms))}</td><td>${pair}</td><td style="white-space:normal;min-width:220px">${esc(m.text)}</td>
+    return `<tr>${kind}<td>${esc(hm(m.ms))}</td><td>${pair}</td><td style="white-space:normal;min-width:220px">${m.emo && EMO[m.emo] ? `<span class="emo-tag"><img class="${EMO[m.emo].pixel ? 'pixel' : ''}" src="img/${EMO[m.emo].img}.webp" alt="">${esc(EMO[m.emo].text)}</span> ` : ''}${esc(m.text)}</td>
+      <td>${m.readAt ? '<span class="ok">✓ 읽음</span>' : '<span class="no">안 읽음</span>'}</td>
       <td><button class="danger small" data-msg="${esc(m.owner)}/${esc(m.id)}">지우기</button></td></tr>`;
   };
   const msgTable = (list, me) => `<div class="table-wrap"><table>
-      <thead><tr>${me ? '<th>구분</th>' : ''}<th>시간</th><th>보낸 사람 → 받는 사람</th><th>내용</th><th></th></tr></thead>
+      <thead><tr>${me ? '<th>구분</th>' : ''}<th>시간</th><th>보낸 사람 → 받는 사람</th><th>내용</th><th>읽음</th><th></th></tr></thead>
       <tbody>${list.map(m => msgRow(m, me)).join('')}</tbody></table></div>`;
   const renderMsgs = () => {
     const box = $('msgBox'), me = $('msgWho').value;

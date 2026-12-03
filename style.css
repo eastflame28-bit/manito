@@ -386,3 +386,24 @@ button.mn-mask:focus-visible { outline: 3px solid #3b82f6; outline-offset: 2px; 
 .reroll { width: auto; margin: 0 0 10px; }
 .reroll-used { margin: 0 0 10px; }
 button.mn-mask:hover, button.mn-mask:active { transform: none; box-shadow: none; }
+/* 채팅 이모티콘 · 읽음 표시 */
+.emo-panel { background: #fff; border: 2px solid var(--ink); border-radius: 16px; padding: 10px 12px; margin-top: 8px; box-shadow: 3px 3px 0 var(--ink); }
+.emo-title { font-weight: 800; margin: 4px 0 8px; }
+.emo-chars { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+button.emo-char { min-height: 0; padding: 8px 4px; display: grid; justify-items: center; gap: 4px; background: var(--sun-soft); border-width: 2px; font-size: .9rem; }
+button.emo-char:nth-child(3n+2) { background: var(--lime-soft); }
+button.emo-char:nth-child(3n) { background: var(--coral-soft); }
+.emo-char img { width: 56px; height: 56px; object-fit: contain; }
+.emo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)); gap: 6px; }
+button.emo-one { min-height: 42px; padding: 0; font-size: 1.35rem; background: #fff; border-width: 2px; border-radius: 12px; box-shadow: none; }
+img.pixel { image-rendering: pixelated; }
+.emo-msg { display: grid; justify-items: center; gap: 2px; padding: 4px 6px; }
+.emo-msg img { width: 92px; height: 92px; object-fit: contain; animation: emoPop .5s cubic-bezier(.3,1.6,.5,1) both; }
+.emo-msg span { font-size: 1.05rem; font-weight: 800; }
+@keyframes emoPop { from { transform: scale(.5) rotate(-10deg); } to { transform: none; } }
+.bubble .read { font-size: .72rem; font-weight: 800; color: var(--muted); text-align: right; margin-top: 4px; }
+.bubble .read.on { color: #2f7d32; }
+.emo-tag { display: inline-flex; align-items: center; gap: 4px; background: var(--sun-soft); border: 2px solid var(--ink); border-radius: 999px; padding: 0 8px 0 2px; font-size: .85rem; }
+.emo-tag img { width: 24px; height: 24px; object-fit: contain; }
+@media (prefers-reduced-motion: reduce) { .emo-msg img { animation: none; } }
+.bubble { white-space: normal; } .bubble .txt { white-space: pre-wrap; }
