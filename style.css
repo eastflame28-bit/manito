@@ -416,3 +416,5 @@ button.rx[aria-pressed="true"] { background: var(--sun); color: var(--ink); box-
 .react-got { display: inline-block; margin-top: 6px; background: var(--sun); border: 2px solid var(--ink); border-radius: 999px; padding: 1px 10px; font-size: .85rem; font-weight: 800; }
 .react-tag { display: inline-block; margin-top: 3px; background: var(--sun-soft); border: 2px solid var(--ink); border-radius: 999px; padding: 0 8px; font-size: .8rem; }
 @media (prefers-reduced-motion: reduce) { button.rx[aria-pressed="true"] { animation: none; } }
+/* 첫 화면 맨 아래 제작자 표시 */
+.credit { text-align: center; margin: 28px 0 8px; font-size: .78rem; color: var(--muted); letter-spacing: .02em; }

@@ -207,7 +207,8 @@ function home() {
     <div class="big-choice">
       <button class="primary" id="goStudent"><img src="img/oli.webp" alt=""><span>학생으로 들어가기<small>선생님이 알려 준 입장 코드가 필요해요</small></span></button>
       <button class="ghost" id="goTeacher"><img class="pixel" src="img/bandi.webp" alt=""><span>선생님 로그인<small>구글 계정으로 내 반을 만들고 관리해요</small></span></button>
-    </div>`;
+    </div>
+    <footer class="credit">이동섭 제작</footer>`;
   $('goStudent').onclick = () => { studentCode(); showRulesPopup(() => $('code') && $('code').focus()); };
   $('goTeacher').onclick = () => teacherLogin();
 }
@@ -856,7 +857,7 @@ async function teacherHome() {
     </div>
     <div class="card lime"><h2>새 반 만들기</h2>
       <form id="f">
-        <div class="field"><label for="sc">🏫 학교 이름</label><input type="text" id="sc" maxlength="40" placeholder="예: 한빛초등학교" value="${esc(localStorage.getItem(SCHOOL_KEY) || '')}"></div>
+        <div class="field"><label for="sc">🏫 학교 이름</label><input type="text" id="sc" maxlength="40" placeholder="예: 사우초등학교" value="${esc(localStorage.getItem(SCHOOL_KEY) || '')}"></div>
         <div class="field"><label for="rn">반 이름</label><input type="text" id="rn" maxlength="40" placeholder="예: 4학년 1반" required></div>
         <button class="primary" id="btn">만들기</button></form>
       <p class="hint" style="margin:10px 0 0">만들면 학생 입장 코드가 자동으로 생겨요. 학교 이름은 다음에 반을 만들 때도 미리 채워져요.</p>
@@ -1137,7 +1138,7 @@ async function teacherRoom(code) {
 
     <div class="card"><h2>🏫 학교 · 반 정보</h2>
       <form id="infoForm" class="info-form">
-        <div class="field"><label for="scIn">학교 이름</label><input type="text" id="scIn" maxlength="40" placeholder="예: 한빛초등학교" value="${esc(room.school || '')}"></div>
+        <div class="field"><label for="scIn">학교 이름</label><input type="text" id="scIn" maxlength="40" placeholder="예: 사우초등학교" value="${esc(room.school || '')}"></div>
         <div class="field"><label for="rnIn">반 이름</label><input type="text" id="rnIn" maxlength="40" required value="${esc(room.name || '')}"></div>
         <button class="primary small" id="infoSave">저장</button></form>
       <p class="hint" style="margin:0">학생 화면 맨 위와 비밀번호 쪽지에 함께 나와요.</p>
