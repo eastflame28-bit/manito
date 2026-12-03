@@ -194,7 +194,7 @@ td.pin { font-variant-numeric: tabular-nums; font-weight: 900; letter-spacing: .
 .c-bani { width: 50%; left: 25%; top: 0; z-index: 1; animation-delay: .1s; }
 .c-oli  { width: 54%; left: 0; top: 34%; z-index: 2; animation-delay: .4s; }
 .c-rimi { width: 44%; right: 0; top: 24%; z-index: 3; animation-delay: .7s; }
-.sp-title { margin-top: 18px; font-size: clamp(2.8rem, 13vw, 4.6rem); font-weight: 900; letter-spacing: -0.02em; line-height: 1.1; white-space: nowrap; }
+.sp-title { font-family: "Black Han Sans", "Jua", sans-serif; margin-top: 18px; font-size: clamp(3.2rem, 16.5vw, 5.6rem); font-weight: 900; letter-spacing: -0.02em; line-height: 1.1; white-space: nowrap; }
 .sp-title span { display: inline-block; transform-origin: 50% 100%; animation: drop .9s both; animation-delay: calc(1.05s + var(--i) * .1s);
   -webkit-text-stroke: 2px var(--ink); paint-order: stroke fill; }
 .sp-title span:nth-of-type(3n+1) { color: var(--lime); text-shadow: 4px 4px 0 var(--ink); }
