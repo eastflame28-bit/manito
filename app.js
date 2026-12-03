@@ -1,0 +1,591 @@
+// 우리 반 마니또 — 웹앱
+// 선생님: 구글 로그인 → 내 반 만들기·관리
+// 학생: 입장 코드 → 이름 + 비밀번호 → 내 마니또, 오늘의 미션, 이번 주 미션
+import { firebaseConfig } from './firebase-config.js';
+const appUrl = () => location.origin + location.pathname.replace(/index.html$/, '');
+
+const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
+const app = document.getElementById('app');
+
+const DEFAULT_DAILY = [
+  '자리 주변 청소 도와주기', '칭찬하는 말 하기(장점)', '짧은 편지 쓰기', '응원의 한 마디 건네기',
+  '명언이나 좋은 말 적어 주기(포스트잇)', '좋은 노래 추천해 주기(포스트잇)', '1인 1역 도와주기',
+  '마주치면 웃어 주기', '어제 무슨 일 했는지 물어보기', '주제 대화 나누기(좋아하는 영화, 음식, 아이돌 등)',
+  '놀이 시간에 양보하기', '감사 인사하기', '책상 닦아 주기', '웃게 해 주기', '호응해 주기',
+];
+const DEFAULT_WEEKLY = [
+  '아침에 이름 부르며 반갑게 인사하기', '점심시간 같이 보내기', '바르고 고운 말 사용하기',
+  '복주머니 접어 주기', '사진 같이 찍기(핸드폰이 없으면 선생님께 부탁)',
+];
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 헷갈리는 0/O, 1/I 제외
+const STU_KEY = 'mn-student';
+
+let A, F, auth, db; // Firebase 모듈과 인스턴스
+let revealTimer = null;
+let failCount = 0, lockUntil = 0;
+
+/* ───────── 공통 도우미 ───────── */
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const todayKST = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
+const md = d => { const p = String(d).split('-'); return p.length === 3 ? `${+p[1]}월 ${+p[2]}일` : d; };
+const $ = id => document.getElementById(id);
+function toast(t) { const el = $('toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2000); }
+function errText(e) {
+  const c = e && e.code || '';
+  if (c.includes('permission-denied')) return '권한이 없어요. 다시 로그인해 주세요.';
+  if (c.includes('unavailable') || c.includes('network')) return '인터넷 연결을 확인해 주세요.';
+  if (c.includes('popup-closed')) return '로그인 창이 닫혔어요. 다시 눌러 주세요.';
+  if (c.includes('popup-blocked')) return '팝업이 막혔어요. 주소창 오른쪽의 팝업 차단 아이콘에서 허용해 주세요.';
+  return (e && e.message) || String(e);
+}
+function setWide(on) { app.classList.toggle('wide', !!on); }
+function randomCode() { let s = ''; const a = new Uint32Array(6); crypto.getRandomValues(a); a.forEach(n => { s += CODE_CHARS[n % CODE_CHARS.length]; }); return s; }
+function weakPin(p) {
+  const d = p.split('').map(Number);
+  if (new Set(d).size <= 2) return true;
+  const step = d.slice(1).map((x, i) => x - d[i]);
+  if (step.every(x => x === 1) || step.every(x => x === -1)) return true;
+  if (['2580', '1470', '3690', '1004', '1225', '1231'].includes(p)) return true;
+  if (/^(19|20)\d\d$/.test(p)) return true;
+  if (/^(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/.test(p)) return true;
+  return false;
+}
+function newPin(used) {
+  const a = new Uint32Array(1);
+  let p;
+  do { crypto.getRandomValues(a); p = String(1000 + (a[0] % 9000)); } while (used.has(p) || weakPin(p));
+  used.add(p);
+  return p;
+}
+function cleanName(n) { return String(n).replace(/[\/\\]/g, '').trim(); }
+const rulesHtml = () => `<div class="rules"><b>마니또 규칙</b><ol>
+  <li>나를 밝히지 않아요. (들키지 않는 게 포인트!)</li>
+  <li>정해진 미션을 해결하며 친구를 슬며시 도와줘요.</li>
+  <li>돈이나 비싼 선물은 주지 않아요. 마음을 담은 편지가 최고예요.</li>
+  <li>다른 친구의 마니또를 알게 되어도 비밀을 꼭 지켜요.</li></ol></div>`;
+
+/* ───────── 시작 ───────── */
+async function boot() {
+  if (!firebaseConfig.projectId) {
+    app.innerHTML = '<div class="msg">아직 Firebase 설정이 비어 있어요. firebase-config.js에 프로젝트 설정 값을 넣어 주세요.</div>';
+    return;
+  }
+  try {
+    const [appMod, authMod, fsMod] = await Promise.all([
+      import(SDK + 'firebase-app.js'), import(SDK + 'firebase-auth.js'), import(SDK + 'firebase-firestore.js'),
+    ]);
+    A = authMod; F = fsMod;
+    const fb = appMod.initializeApp(firebaseConfig);
+    auth = A.getAuth(fb);
+    db = F.getFirestore(fb);
+  } catch (e) {
+    app.innerHTML = `<div class="msg">프로그램을 불러오지 못했어요. 인터넷 연결을 확인하고 새로 고침해 주세요.<br><small>${esc(errText(e))}</small></div>`;
+    return;
+  }
+  const user = await new Promise(res => { const off = A.onAuthStateChanged(auth, u => { off(); res(u); }); });
+  if (user && !user.isAnonymous) return teacherHome();
+  const saved = JSON.parse(sessionStorage.getItem(STU_KEY) || 'null');
+  if (user && user.isAnonymous && saved) {
+    try {
+      const s = await F.getDoc(F.doc(db, 'rooms', saved.code, 'sessions', user.uid));
+      if (s.exists() && s.data().name === saved.name) return studentLoad(saved.code, saved.name);
+    } catch (e) { /* 아래 첫 화면으로 */ }
+  }
+  home();
+}
+
+function home() {
+  setWide(false);
+  app.innerHTML = `
+    <header><h1>우리 반 마니또</h1></header>
+    <div class="big-choice">
+      <button class="primary" id="goStudent">🧒 학생으로 들어가기<small>선생님이 알려 준 입장 코드가 필요해요</small></button>
+      <button class="ghost" id="goTeacher">👩‍🏫 선생님 로그인<small>구글 계정으로 내 반을 만들고 관리해요</small></button>
+    </div>
+    <div style="height:18px"></div>${rulesHtml()}`;
+  $('goStudent').onclick = () => studentCode();
+  $('goTeacher').onclick = () => teacherLogin();
+}
+
+/* ═════════════ 학생 ═════════════ */
+
+async function ensureAnon() {
+  if (auth.currentUser && auth.currentUser.isAnonymous) return auth.currentUser;
+  if (auth.currentUser) await A.signOut(auth); // 이 기기에 선생님 계정이 로그인돼 있으면 먼저 나감
+  await A.setPersistence(auth, A.browserSessionPersistence); // 탭을 닫으면 자동으로 나가짐
+  return (await A.signInAnonymously(auth)).user;
+}
+
+function studentCode(message) {
+  setWide(false);
+  app.innerHTML = `
+    <header><h1>우리 반 마니또</h1><button class="ghost small" id="back">처음으로</button></header>
+    <div class="card">
+      <span class="tag navy">1단계 · 우리 반 입장</span>
+      <p style="margin:4px 0 16px;font-weight:700;font-size:1.1rem">선생님이 알려 준 입장 코드를 넣어요.</p>
+      <div id="err">${message ? `<div class="msg">${esc(message)}</div>` : ''}</div>
+      <form id="f"><div class="field"><label for="code">입장 코드 (6자리)</label>
+        <input type="text" id="code" class="code-input" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" required></div>
+        <button class="primary" id="btn">입장하기</button></form>
+    </div>`;
+  $('back').onclick = home;
+  $('code').focus();
+  $('f').onsubmit = async ev => {
+    ev.preventDefault();
+    const code = $('code').value.trim().toUpperCase();
+    if (code.length !== 6) { $('err').innerHTML = '<div class="msg">입장 코드 6자리를 넣어 주세요.</div>'; return; }
+    $('btn').disabled = true; $('btn').textContent = '확인하는 중…';
+    try {
+      await ensureAnon();
+      const r = await F.getDoc(F.doc(db, 'rooms', code));
+      if (!r.exists()) throw new Error('없는 입장 코드예요. 다시 확인해 주세요.');
+      studentLogin(code, r.data());
+    } catch (e) {
+      $('btn').disabled = false; $('btn').textContent = '입장하기';
+      $('err').innerHTML = `<div class="msg">${esc(errText(e))}</div>`;
+    }
+  };
+}
+
+function studentLogin(code, room, message) {
+  const names = room.students || [];
+  if (!names.length) { studentCode('선생님이 아직 학생 명단을 넣지 않았어요.'); return; }
+  app.innerHTML = `
+    <header><h1>${esc(room.name || '우리 반 마니또')}</h1><button class="ghost small" id="back">다른 반</button></header>
+    <div class="card">
+      <span class="tag navy">2단계 · 나 확인</span>
+      <p style="margin:4px 0 16px;font-weight:700;font-size:1.1rem">이름을 고르고 쪽지의 비밀번호를 넣어요.</p>
+      <div id="err">${message ? `<div class="msg">${esc(message)}</div>` : ''}</div>
+      <form id="f">
+        <div class="field"><label for="nm">내 이름</label><select id="nm" required><option value="">골라 주세요</option>
+          ${names.map(n => `<option>${esc(n)}</option>`).join('')}</select></div>
+        <div class="field"><label for="pin">비밀번호 (숫자 4자리)</label>
+          <input type="password" id="pin" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" required></div>
+        <button class="primary" id="btn">들어가기</button>
+      </form>
+      <p class="hint" style="margin:12px 0 0">🔒 비밀번호는 다른 친구에게 보여 주지 마세요.</p>
+    </div>${rulesHtml()}`;
+  $('back').onclick = () => studentCode();
+  $('f').onsubmit = async ev => {
+    ev.preventDefault();
+    const name = $('nm').value, pin = $('pin').value.trim();
+    if (!name || !/^\d{4}$/.test(pin)) { $('err').innerHTML = '<div class="msg">이름을 고르고 비밀번호 4자리를 넣어 주세요.</div>'; return; }
+    if (Date.now() < lockUntil) { $('err').innerHTML = `<div class="msg">잠시 뒤에 다시 해 주세요. (${Math.ceil((lockUntil - Date.now()) / 1000)}초)</div>`; return; }
+    $('btn').disabled = true; $('btn').textContent = '확인하는 중…';
+    try {
+      const user = await ensureAnon();
+      const ref = F.doc(db, 'rooms', code, 'sessions', user.uid);
+      await F.deleteDoc(ref).catch(() => {}); // 이 기기의 예전 접속 기록 정리
+      await F.setDoc(ref, { name, pin, at: F.serverTimestamp() }); // 비밀번호가 틀리면 서버가 거절
+      failCount = 0;
+      sessionStorage.setItem(STU_KEY, JSON.stringify({ code, name }));
+      studentLoad(code, name);
+    } catch (e) {
+      $('btn').disabled = false; $('btn').textContent = '들어가기';
+      $('pin').value = ''; $('pin').focus();
+      if (String(e.code || '').includes('permission-denied')) {
+        failCount++;
+        if (failCount >= 5) { lockUntil = Date.now() + 60000; failCount = 0; }
+        $('err').innerHTML = '<div class="msg">이름이나 비밀번호가 맞지 않아요.</div>';
+      } else {
+        $('err').innerHTML = `<div class="msg">${esc(errText(e))}</div>`;
+      }
+    }
+  };
+}
+
+async function studentLoad(code, name) {
+  setWide(false);
+  app.innerHTML = '<p class="center">불러오는 중…</p>';
+  try {
+    const [r, s] = await Promise.all([
+      F.getDoc(F.doc(db, 'rooms', code)),
+      F.getDoc(F.doc(db, 'rooms', code, 'students', name)),
+    ]);
+    if (!r.exists()) throw new Error('반을 찾지 못했어요.');
+    const ctx = { code, name, room: r.data(), stu: s.exists() ? s.data() : {} };
+    if (!ctx.stu.manito) return studentRegister(ctx);
+    studentMain(ctx);
+  } catch (e) {
+    // 선생님이 비밀번호를 바꿨거나 학생을 지웠으면 여기로 옴
+    sessionStorage.removeItem(STU_KEY);
+    studentCode(String(e.code || '').includes('permission-denied') ? '다시 로그인해 주세요.' : errText(e));
+  }
+}
+
+async function studentLogout(code) {
+  clearTimeout(revealTimer);
+  try { if (auth.currentUser) await F.deleteDoc(F.doc(db, 'rooms', code, 'sessions', auth.currentUser.uid)); } catch (e) { /* 무시 */ }
+  sessionStorage.removeItem(STU_KEY);
+  await A.signOut(auth).catch(() => {});
+  home();
+  toast('나갔어요. 다음 친구에게 넘겨줘도 돼요');
+}
+
+function studentRegister(ctx) {
+  const others = (ctx.room.students || []).filter(n => n !== ctx.name);
+  app.innerHTML = `
+    <header><h1>${esc(ctx.room.name || '우리 반 마니또')}</h1><button class="ghost small" id="out">나가기</button></header>
+    <div class="card">
+      <span class="tag navy">처음 한 번만</span>
+      <p style="margin:4px 0 16px;font-weight:700;font-size:1.1rem">${esc(ctx.name)}, 제비뽑기로 뽑은 친구를 골라 주세요.</p>
+      <div id="err"></div>
+      <form id="f">
+        <div class="field"><label for="mn">내가 몰래 챙길 친구 (내 마니또)</label><select id="mn" required><option value="">골라 주세요</option>
+          ${others.map(n => `<option>${esc(n)}</option>`).join('')}</select></div>
+        <p class="hint">🔒 나와 선생님만 볼 수 있어요. 한 번 저장하면 바꿀 수 없으니, 잘못 골랐으면 선생님께 말씀해 주세요.</p>
+        <button class="primary" id="btn">저장하기</button>
+      </form>
+    </div>${rulesHtml()}`;
+  $('out').onclick = () => studentLogout(ctx.code);
+  let armed = false;
+  $('mn').onchange = () => { armed = false; $('btn').textContent = '저장하기'; };
+  $('f').onsubmit = async ev => {
+    ev.preventDefault();
+    const m = $('mn').value;
+    if (!m) { $('err').innerHTML = '<div class="msg">친구를 골라 주세요.</div>'; return; }
+    if (!armed) { armed = true; $('err').innerHTML = ''; $('btn').textContent = `"${m}" 맞나요? 한 번 더 누르면 저장돼요`; return; }
+    $('btn').disabled = true; $('btn').textContent = '저장하는 중…';
+    try {
+      await F.setDoc(F.doc(db, 'rooms', ctx.code, 'students', ctx.name), { manito: m, registeredAt: F.serverTimestamp() }, { merge: true });
+      toast('등록했어요! 들키지 않게 조심해요 🤫');
+      studentLoad(ctx.code, ctx.name);
+    } catch (e) {
+      armed = false; $('btn').disabled = false; $('btn').textContent = '저장하기';
+      $('err').innerHTML = `<div class="msg">${esc(errText(e))}</div>`;
+    }
+  };
+}
+
+function studentMain(ctx) {
+  const { room, stu } = ctx;
+  const days = stu.days || {};
+  const today = todayKST();
+  const hist = Object.keys(days).sort().map(d => ({ date: d, ...days[d] }));
+  const t = days[today];
+  const dayNo = t ? hist.length : hist.length + 1;
+  const doneCount = hist.filter(d => d.done).length;
+  const weekly = room.weekly || '';
+  const weeklyDone = !!(stu.weeklyDone || {})[weekly];
+  const past = hist.filter(d => d.date !== today).reverse();
+  const check = (id, done, text) => `<label class="check${done ? ' done' : ''}" for="${id}"><input type="checkbox" id="${id}"${done ? ' checked' : ''}><span>${esc(text)}</span></label>`;
+
+  app.innerHTML = `
+    <header><h1>${esc(room.name || '우리 반 마니또')}</h1>
+      <div class="head-right"><span class="day-badge">${dayNo}일차</span><button class="ghost small" id="out">나가기</button></div></header>
+    <div class="card"><span class="tag navy">🔒 나만 보기</span>
+      <div class="secret"><div><div class="hint" style="margin:0">${esc(ctx.name)}의 마니또</div>
+        <div class="secret-name hidden" id="sn" aria-live="polite">●●●</div></div>
+        <button class="ghost" id="reveal" aria-pressed="false">눌러서 보기</button></div></div>
+    <div class="card"><span class="tag">이번 주 미션 · 모두 함께</span>
+      <div class="mission">${esc(weekly || '선생님이 곧 알려 줄 거예요')}</div>
+      ${weekly ? check('wk', weeklyDone, weeklyDone ? '이번 주 미션 완료!' : '이번 주 미션을 해냈으면 체크해요') : ''}</div>
+    <div class="card"><span class="tag">오늘의 미션 · ${esc(md(today))}</span>
+      ${t ? `<div class="mission" id="tm">${esc(t.mission)}</div>${check('td', t.done, t.done ? '완료했어요!' : '오늘 미션을 했으면 체크해요')}`
+          : `<p class="hint">하루에 한 번, 오늘 할 미션을 뽑아요.</p><div class="mission" id="tm" aria-live="polite">?</div><button class="primary" id="draw">🎲 오늘의 미션 뽑기</button>`}</div>
+    <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:6px">
+        <span class="tag navy" style="margin:0">지난 미션</span><span class="stat">완료 ${doneCount} / ${hist.length}</span></div>
+      ${past.length ? `<ul class="history">${past.map(d => `<li class="${d.done ? 'done' : ''}"><label><input type="checkbox" data-date="${esc(d.date)}"${d.done ? ' checked' : ''}><span class="d">${esc(md(d.date))}</span><span class="m">${esc(d.mission)}</span></label></li>`).join('')}</ul>`
+                    : '<p class="hint" style="margin:0">아직 지난 미션이 없어요.</p>'}</div>
+    ${rulesHtml()}`;
+
+  const ref = F.doc(db, 'rooms', ctx.code, 'students', ctx.name);
+  $('out').onclick = () => studentLogout(ctx.code);
+
+  const sn = $('sn'), rv = $('reveal');
+  const hide = () => { sn.textContent = '●●●'; sn.classList.add('hidden'); rv.textContent = '눌러서 보기'; rv.setAttribute('aria-pressed', 'false'); };
+  rv.onclick = () => {
+    clearTimeout(revealTimer);
+    if (rv.getAttribute('aria-pressed') === 'true') return hide();
+    sn.textContent = stu.manito; sn.classList.remove('hidden');
+    rv.textContent = '가리기'; rv.setAttribute('aria-pressed', 'true');
+    revealTimer = setTimeout(hide, 5000);
+  };
+
+  const save = async (patch, okText, box) => {
+    if (box) box.disabled = true;
+    try {
+      await F.setDoc(ref, patch, { merge: true });
+      if (okText) toast(okText);
+      studentLoad(ctx.code, ctx.name);
+    } catch (e) {
+      if (box) { box.checked = !box.checked; box.disabled = false; }
+      toast(errText(e));
+    }
+  };
+  if ($('wk')) $('wk').onchange = e => save({ weeklyDone: { [weekly]: e.target.checked } }, e.target.checked ? '이번 주 미션 완료! 🎉' : '', e.target);
+  if ($('td')) $('td').onchange = e => save({ days: { [today]: { done: e.target.checked } } }, e.target.checked ? '오늘 미션 완료! 👏' : '', e.target);
+  document.querySelectorAll('.history input').forEach(box => {
+    box.onchange = () => save({ days: { [box.dataset.date]: { done: box.checked } } }, box.checked ? '체크했어요' : '체크를 풀었어요', box);
+  });
+
+  if ($('draw')) $('draw').onclick = async () => {
+    const btn = $('draw'), el = $('tm');
+    btn.disabled = true; btn.textContent = '두근두근…';
+    const all = (room.missions && room.missions.length) ? room.missions : DEFAULT_DAILY;
+    const used = new Set(hist.map(d => d.mission));
+    let pool = all.filter(m => !used.has(m));
+    if (!pool.length) pool = all;
+    const pick = pool[crypto.getRandomValues(new Uint32Array(1))[0] % pool.length];
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let i = 0;
+    const tick = reduce ? null : setInterval(() => { el.textContent = all[i++ % all.length]; }, 80);
+    const started = Date.now();
+    try {
+      await F.setDoc(ref, { days: { [today]: { mission: pick, done: false } } }, { merge: true });
+      setTimeout(() => { clearInterval(tick); toast('오늘의 미션이 정해졌어요!'); studentLoad(ctx.code, ctx.name); },
+        Math.max(0, (reduce ? 0 : 1400) - (Date.now() - started)));
+    } catch (e) {
+      clearInterval(tick); el.textContent = '?'; btn.disabled = false; btn.textContent = '🎲 오늘의 미션 뽑기';
+      toast(errText(e));
+    }
+  };
+}
+
+/* ═════════════ 선생님 ═════════════ */
+
+async function teacherLogin() {
+  try {
+    if (auth.currentUser && auth.currentUser.isAnonymous) await A.signOut(auth);
+    await A.setPersistence(auth, A.browserLocalPersistence);
+    await A.signInWithPopup(auth, new A.GoogleAuthProvider());
+    teacherHome();
+  } catch (e) {
+    toast(errText(e));
+  }
+}
+
+async function teacherHome() {
+  setWide(false);
+  const u = auth.currentUser;
+  app.innerHTML = '<p class="center">불러오는 중…</p>';
+  let rooms = [];
+  try {
+    const q = F.query(F.collection(db, 'rooms'), F.where('ownerUid', '==', u.uid));
+    rooms = (await F.getDocs(q)).docs.map(d => ({ code: d.id, ...d.data() }))
+      .sort((a, b) => String(a.name).localeCompare(String(b.name), 'ko'));
+  } catch (e) {
+    app.innerHTML = `<div class="msg">${esc(errText(e))}</div>`;
+    return;
+  }
+  app.innerHTML = `
+    <header><div><h1>선생님 화면</h1><div class="sub">${esc(u.email || '')}</div></div>
+      <button class="ghost small" id="out">로그아웃</button></header>
+    <div class="card"><h2>내 반</h2>
+      ${rooms.length ? `<div class="room-list">${rooms.map(r => `<button class="room-item" data-code="${esc(r.code)}"><span><b>${esc(r.name)}</b><br><span class="sub">학생 ${(r.students || []).length}명</span></span><span class="sub">입장 코드 ${esc(r.code)} ›</span></button>`).join('')}</div>`
+                     : '<p class="hint" style="margin:0">아직 만든 반이 없어요. 아래에서 만들어 주세요.</p>'}
+    </div>
+    <div class="card"><h2>새 반 만들기</h2>
+      <form id="f" class="row"><input type="text" id="rn" class="grow" placeholder="예: 4학년 1반" required>
+        <button class="primary" style="width:auto" id="btn">만들기</button></form>
+      <p class="hint" style="margin:10px 0 0">만들면 학생 입장 코드가 자동으로 생겨요.</p>
+    </div>`;
+  $('out').onclick = async () => { await A.signOut(auth); home(); };
+  document.querySelectorAll('.room-item').forEach(b => { b.onclick = () => teacherRoom(b.dataset.code); });
+  $('f').onsubmit = async ev => {
+    ev.preventDefault();
+    const name = $('rn').value.trim();
+    if (!name) return;
+    $('btn').disabled = true;
+    try {
+      let code;
+      for (let i = 0; i < 5; i++) {
+        code = randomCode();
+        if (!(await F.getDoc(F.doc(db, 'rooms', code))).exists()) break;
+      }
+      await F.setDoc(F.doc(db, 'rooms', code), {
+        name, ownerUid: u.uid, students: [], missions: DEFAULT_DAILY, weekly: DEFAULT_WEEKLY[0], createdAt: F.serverTimestamp(),
+      });
+      toast(`"${name}"을(를) 만들었어요`);
+      teacherRoom(code);
+    } catch (e) {
+      $('btn').disabled = false;
+      toast(errText(e));
+    }
+  };
+}
+
+async function teacherRoom(code) {
+  setWide(true);
+  app.innerHTML = '<p class="center">불러오는 중…</p>';
+  let room, secrets = {}, students = {};
+  try {
+    const roomRef = F.doc(db, 'rooms', code);
+    const [r, sec, stu] = await Promise.all([
+      F.getDoc(roomRef),
+      F.getDocs(F.collection(db, 'rooms', code, 'secrets')),
+      F.getDocs(F.collection(db, 'rooms', code, 'students')),
+    ]);
+    room = r.data();
+    sec.forEach(d => { secrets[d.id] = d.data().pin; });
+    stu.forEach(d => { students[d.id] = d.data(); });
+  } catch (e) {
+    app.innerHTML = `<div class="msg">${esc(errText(e))}</div>`;
+    return;
+  }
+  const names = room.students || [];
+  const today = todayKST();
+  const weekly = room.weekly || '';
+  const regCount = names.filter(n => students[n] && students[n].manito).length;
+  const todayDone = names.filter(n => ((students[n] || {}).days || {})[today]?.done).length;
+  const weekDone = names.filter(n => ((students[n] || {}).weeklyDone || {})[weekly]).length;
+
+  const rowHtml = n => {
+    const s = students[n] || {};
+    const days = s.days || {};
+    const keys = Object.keys(days);
+    const done = keys.filter(k => days[k].done).length;
+    const t = days[today];
+    return `<tr>
+      <td><b>${esc(n)}</b></td>
+      <td class="pin"><span class="pin-hidden" data-pin="${esc(secrets[n] || '')}">●●●●</span></td>
+      <td>${s.manito ? esc(s.manito) : '<span class="no">미등록</span>'}</td>
+      <td>${t ? `${t.done ? '<span class="ok">✓</span> ' : ''}${esc(t.mission)}` : '<span class="no">아직 안 뽑음</span>'}</td>
+      <td>${done} / ${keys.length}</td>
+      <td>${(s.weeklyDone || {})[weekly] ? '<span class="ok">✓</span>' : '<span class="no">–</span>'}</td>
+      <td><div class="actions">
+        <button class="ghost small" data-act="reset" data-name="${esc(n)}" title="마니또를 다시 고르게 해요">마니또 초기화</button>
+        <button class="ghost small" data-act="pin" data-name="${esc(n)}" title="새 비밀번호를 만들어요. 그 학생은 다시 로그인해야 해요">새 비밀번호</button>
+        <button class="danger small" data-act="del" data-name="${esc(n)}">삭제</button></div></td></tr>`;
+  };
+
+  app.innerHTML = `
+    <header><div><h1>${esc(room.name)}</h1><div class="sub">학생 ${names.length}명 · 마니또 등록 ${regCount}명 · 오늘 미션 완료 ${todayDone}명 · 이번 주 미션 완료 ${weekDone}명</div></div>
+      <div class="head-right"><button class="ghost small" id="reload">새로 고침</button><button class="ghost small" id="back">내 반 목록</button></div></header>
+
+    <div class="grid2">
+      <div class="card"><h2>학생 입장 코드</h2>
+        <div class="code-big" id="code">${esc(code)}</div>
+        <p class="hint" style="margin:6px 0 10px">학생 주소: <b>${esc(appUrl())}</b> → 학생으로 들어가기 → 이 코드</p>
+        <div class="row"><button class="ghost small" id="copyCode">코드 복사</button><button class="ghost small" id="copyUrl">주소 복사</button></div>
+      </div>
+      <div class="card"><h2>이번 주 미션 (모든 학생에게 똑같이 보여요)</h2>
+        <div class="field" style="margin-bottom:10px"><select id="wkSel">
+          ${DEFAULT_WEEKLY.map(w => `<option${w === weekly ? ' selected' : ''}>${esc(w)}</option>`).join('')}
+          <option value="__custom"${DEFAULT_WEEKLY.includes(weekly) ? '' : ' selected'}>직접 쓰기…</option></select></div>
+        <div class="row"><input type="text" id="wkTxt" class="grow" value="${esc(weekly)}"><button class="primary small" style="width:auto" id="wkSave">바꾸기</button></div>
+      </div>
+    </div>
+
+    <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <h2 style="margin:0">학생 현황</h2>
+        <div class="row"><button class="ghost small" id="showPins" aria-pressed="false">비밀번호 보기</button>
+          <button class="ghost small" id="print">비밀번호 쪽지 인쇄</button></div></div>
+      ${names.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>이름</th><th>비밀번호</th><th>마니또</th><th>오늘의 미션 (${esc(md(today))})</th><th>일일 완료</th><th>이번 주</th><th>관리</th></tr></thead>
+        <tbody>${names.map(rowHtml).join('')}</tbody></table></div>`
+                     : '<p class="hint" style="margin:0">아직 학생이 없어요. 아래에서 명단을 넣어 주세요.</p>'}
+    </div>
+
+    <div class="grid2">
+      <div class="card"><h2>학생 추가</h2>
+        <p class="hint">한 줄에 한 명씩 이름을 넣으면 비밀번호가 자동으로 만들어져요.<br>이미 나눠 준 비밀번호가 있으면 <b>이름 [띄어쓰기] 비밀번호</b>로 넣어요. (예: 김나윤 9763)</p>
+        <textarea id="addTxt" placeholder="김나윤&#10;김도헌&#10;또는&#10;김나윤 9763"></textarea>
+        <div style="height:10px"></div><button class="primary" id="addBtn">명단에 추가</button>
+      </div>
+      <div class="card"><h2>일일 미션 (학생이 하루에 하나씩 뽑아요)</h2>
+        <p class="hint">한 줄에 미션 하나. 이미 뽑은 미션은 다시 나오지 않아요.</p>
+        <textarea id="msTxt" style="min-height:240px">${esc((room.missions || DEFAULT_DAILY).join('\n'))}</textarea>
+        <div style="height:10px"></div><button class="primary" id="msBtn">미션 저장</button>
+      </div>
+    </div>`;
+
+  const roomRef = F.doc(db, 'rooms', code);
+  const reload = () => teacherRoom(code);
+  $('reload').onclick = reload;
+  $('back').onclick = teacherHome;
+  $('copyCode').onclick = () => navigator.clipboard.writeText(code).then(() => toast('입장 코드를 복사했어요'));
+  $('copyUrl').onclick = () => navigator.clipboard.writeText(appUrl()).then(() => toast('학생 주소를 복사했어요'));
+
+  $('wkSel').onchange = () => { if ($('wkSel').value !== '__custom') $('wkTxt').value = $('wkSel').value; $('wkTxt').focus(); };
+  $('wkSave').onclick = async () => {
+    const w = $('wkTxt').value.trim();
+    if (!w) return toast('미션을 적어 주세요');
+    try { await F.updateDoc(roomRef, { weekly: w }); toast('이번 주 미션을 바꿨어요'); reload(); } catch (e) { toast(errText(e)); }
+  };
+
+  $('msBtn').onclick = async () => {
+    const list = $('msTxt').value.split('\n').map(s => s.trim()).filter(Boolean);
+    if (!list.length) return toast('미션을 한 개 이상 적어 주세요');
+    try { await F.updateDoc(roomRef, { missions: list }); toast(`미션 ${list.length}개를 저장했어요`); } catch (e) { toast(errText(e)); }
+  };
+
+  const pinBtn = $('showPins');
+  pinBtn.onclick = () => {
+    const on = pinBtn.getAttribute('aria-pressed') !== 'true';
+    pinBtn.setAttribute('aria-pressed', String(on));
+    pinBtn.textContent = on ? '비밀번호 가리기' : '비밀번호 보기';
+    document.querySelectorAll('[data-pin]').forEach(el => {
+      el.textContent = on ? (el.dataset.pin || '없음') : '●●●●';
+      el.classList.toggle('pin-hidden', !on);
+    });
+  };
+
+  $('print').onclick = () => {
+    if (!names.length) return toast('학생이 없어요');
+    $('print').innerHTML = names.map(n => `<div class="slip"><div class="t">🤫 ${esc(room.name)} 마니또</div><div class="n">${esc(n)}</div>
+      <div class="c">입장 코드 <b>${esc(code)}</b> · 나의 비밀번호</div><div class="p">${esc(secrets[n] || '----')}</div>
+      <div class="w">다른 친구에게 절대 보여 주지 마세요!</div></div>`).join('');
+    window.print();
+  };
+
+  $('addBtn').onclick = async () => {
+    const lines = $('addTxt').value.split('\n').map(s => s.trim()).filter(Boolean);
+    if (!lines.length) return toast('이름을 넣어 주세요');
+    const used = new Set(Object.values(secrets));
+    const batch = F.writeBatch(db);
+    const added = [];
+    let updated = 0;
+    for (const line of lines) {
+      const m = line.match(/^(.+?)[\s,]+(\d{4})$/);
+      const name = cleanName(m ? m[1] : line);
+      if (!name || name === '.' || name === '..') continue;
+      const given = m ? m[2] : null;
+      if (given && Object.entries(secrets).some(([k, v]) => v === given && k !== name)) {
+        return toast(`${given}은(는) 다른 학생이 쓰고 있어요. 다른 번호를 써 주세요`);
+      }
+      if (names.includes(name) || added.includes(name)) {
+        if (given && secrets[name] !== given) { batch.set(F.doc(db, 'rooms', code, 'secrets', name), { pin: given }); used.add(given); updated++; }
+        continue;
+      }
+      const pin = given || newPin(used);
+      used.add(pin);
+      batch.set(F.doc(db, 'rooms', code, 'secrets', name), { pin });
+      added.push(name);
+    }
+    if (added.length) batch.update(roomRef, { students: F.arrayUnion(...added) });
+    if (!added.length && !updated) return toast('새로 추가할 학생이 없어요');
+    $('addBtn').disabled = true;
+    try { await batch.commit(); toast(`${added.length}명 추가${updated ? `, ${updated}명 비밀번호 변경` : ''}`); reload(); }
+    catch (e) { $('addBtn').disabled = false; toast(errText(e)); }
+  };
+
+  document.querySelectorAll('[data-act]').forEach(b => {
+    b.onclick = async () => {
+      const n = b.dataset.name, act = b.dataset.act;
+      try {
+        if (act === 'reset') {
+          if (!confirm(`${n} 학생의 마니또 등록을 지울까요?\n학생이 다음에 들어오면 마니또를 다시 골라요. (미션 기록은 남아요)`)) return;
+          await F.setDoc(F.doc(db, 'rooms', code, 'students', n), { manito: null }, { merge: true });
+          toast('마니또 등록을 지웠어요');
+        } else if (act === 'pin') {
+          if (!confirm(`${n} 학생의 비밀번호를 새로 만들까요?\n지금 접속해 있는 기기에서는 로그아웃돼요.`)) return;
+          const pin = newPin(new Set(Object.values(secrets)));
+          await F.setDoc(F.doc(db, 'rooms', code, 'secrets', n), { pin });
+          toast(`${n}의 새 비밀번호: ${pin}`);
+        } else if (act === 'del') {
+          if (!confirm(`${n} 학생을 명단에서 지울까요?\n이 학생의 마니또와 미션 기록도 함께 지워지고, 되돌릴 수 없어요.`)) return;
+          const batch = F.writeBatch(db);
+          batch.delete(F.doc(db, 'rooms', code, 'secrets', n));
+          batch.delete(F.doc(db, 'rooms', code, 'students', n));
+          batch.update(roomRef, { students: F.arrayRemove(n) });
+          await batch.commit();
+          toast(`${n} 학생을 지웠어요`);
+        }
+        reload();
+      } catch (e) { toast(errText(e)); }
+    };
+  });
+}
+
+boot();
