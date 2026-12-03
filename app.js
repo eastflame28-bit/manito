@@ -684,6 +684,14 @@ const EMOS = [
   { id: 'hi', img: 'bandi', text: '반가워!', pixel: true },
 ];
 const EMO = Object.fromEntries(EMOS.map(e => [e.id, e]));
+// 받은 메시지에 남기는 반응 (id는 보안 규칙의 목록과 같아야 해요)
+const REACTS = [
+  { id: 'love', icon: '💖', text: '고마워' },
+  { id: 'like', icon: '👍', text: '좋아' },
+  { id: 'fun', icon: '😆', text: '웃겨' },
+  { id: 'moved', icon: '🥹', text: '감동' },
+];
+const REACT = Object.fromEntries(REACTS.map(r => [r.id, r]));
 // 글에 넣는 그림 문자
 const EMOJI = ['😊', '😄', '😆', '🥰', '😍', '🤗', '🥹', '😮', '🤫', '😎', '👍', '👏', '🙌', '💪', '🙏', '✌️', '✨', '🌟', '🎉', '🎁', '💌', '💖', '🧡', '💛', '💚', '💙', '🍀', '🌈', '☀️', '🍫'];
 const emoHtml = id => {
@@ -751,6 +759,18 @@ function studentChat(ctx, mode) {
   });
 
   let pendingRead = [];
+  let shown = -1, refs = {};
+  // 반응 누르기: 같은 반응을 한 번 더 누르면 지워져요
+  $('list').onclick = async e => {
+    const b = e.target.closest('[data-rx]');
+    if (!b || !(b.dataset.id in refs)) return;
+    const on = b.getAttribute('aria-pressed') === 'true';
+    b.closest('.react-pick').querySelectorAll('[data-rx]').forEach(x => x.setAttribute('aria-pressed', String(!on && x === b)));
+    try {
+      await F.updateDoc(refs[b.dataset.id], { react: on ? F.deleteField() : b.dataset.rx });
+      if (!on) toast(`${REACT[b.dataset.rx].icon} 반응을 남겼어요`);
+    } catch (err) { toast(errText(err)); }
+  };
   const markRead = () => {
     if (!pendingRead.length || document.visibilityState !== 'visible') return;
     const b = F.writeBatch(db);
@@ -765,13 +785,21 @@ function studentChat(ctx, mode) {
     if (!snap.size) { list.innerHTML = '<p class="hint" style="margin:0">아직 메시지가 없어요. 먼저 보내 볼까요?</p>'; return; }
     let lastIn = 0;
     const unread = [];
+    // 반응을 누르느라 위로 올려 둔 경우에는 그 자리를 지켜요
+    const prevTop = list.scrollTop, atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60, grew = snap.size !== shown;
+    shown = snap.size;
+    refs = {};
     list.innerHTML = snap.docs.map(d => {
       const m = d.data({ serverTimestamps: 'estimate' }), ms = atMs(d), mine = m.dir === c.mine;
+      refs[d.id] = d.ref;
       if (!mine) { lastIn = Math.max(lastIn, ms); if (!m.readAt) unread.push(d.ref); }
+      const r = REACT[m.react];
       const read = mine ? `<div class="read${m.readAt ? ' on' : ''}">${m.readAt ? `✓ 읽음 · ${esc(hm(m.readAt.toMillis()))}` : '아직 안 읽음'}</div>` : '';
-      return `<div class="bubble ${mine ? 'me' : 'them'}${m.emo && !m.text ? ' emo-only' : ''}"><div class="who">${mine ? c.me : c.other} · ${esc(hm(ms))}</div>${emoHtml(m.emo)}${m.text ? `<div class="txt">${esc(m.text)}</div>` : ''}${read}</div>`;
+      const got = mine && r ? `<div class="react-got" title="${c.other === '친구' ? '친구' : '마니또'}가 남긴 반응">${r.icon} ${esc(r.text)}</div>` : '';
+      const pick = mine ? '' : `<div class="react-pick" role="group" aria-label="반응 남기기">${REACTS.map(x => `<button type="button" class="rx" data-rx="${x.id}" data-id="${esc(d.id)}" aria-pressed="${m.react === x.id}" title="${esc(x.text)}">${x.icon}<span>${esc(x.text)}</span></button>`).join('')}</div>`;
+      return `<div class="bubble ${mine ? 'me' : 'them'}${m.emo && !m.text ? ' emo-only' : ''}"><div class="who">${mine ? c.me : c.other} · ${esc(hm(ms))}</div>${emoHtml(m.emo)}${m.text ? `<div class="txt">${esc(m.text)}</div>` : ''}${read}${got}</div>${pick}`;
     }).join('');
-    list.scrollTop = list.scrollHeight;
+    list.scrollTop = atBottom || grew ? list.scrollHeight : prevTop;
     // 받은 메시지에 "읽음" 표시 (보낸 친구 화면에 ✓ 읽음이 떠요). 화면을 보고 있을 때만.
     pendingRead = unread;
     markRead();
@@ -1212,11 +1240,11 @@ async function teacherRoom(code) {
     const isSent = m.dir === 'fromSanta' ? m.owner !== me : m.owner === me;
     const kind = me ? `<td>${isSent ? '<span class="io out">📤 보냄</span>' : '<span class="io in">📥 받음</span>'}</td>` : '';
     return `<tr>${kind}<td>${esc(hm(m.ms))}</td><td>${pair}</td><td style="white-space:normal;min-width:220px">${m.emo && EMO[m.emo] ? `<span class="emo-tag"><img class="${EMO[m.emo].pixel ? 'pixel' : ''}" src="img/${EMO[m.emo].img}.webp" alt="">${esc(EMO[m.emo].text)}</span> ` : ''}${esc(m.text)}</td>
-      <td>${m.readAt ? '<span class="ok">✓ 읽음</span>' : '<span class="no">안 읽음</span>'}</td>
+      <td>${m.readAt ? '<span class="ok">✓ 읽음</span>' : '<span class="no">안 읽음</span>'}${REACT[m.react] ? `<br><span class="react-tag">${REACT[m.react].icon} ${esc(REACT[m.react].text)}</span>` : ''}</td>
       <td><button class="danger small" data-msg="${esc(m.owner)}/${esc(m.id)}">지우기</button></td></tr>`;
   };
   const msgTable = (list, me) => `<div class="table-wrap"><table>
-      <thead><tr>${me ? '<th>구분</th>' : ''}<th>시간</th><th>보낸 사람 → 받는 사람</th><th>내용</th><th>읽음</th><th></th></tr></thead>
+      <thead><tr>${me ? '<th>구분</th>' : ''}<th>시간</th><th>보낸 사람 → 받는 사람</th><th>내용</th><th>읽음 · 반응</th><th></th></tr></thead>
       <tbody>${list.map(m => msgRow(m, me)).join('')}</tbody></table></div>`;
   const renderMsgs = () => {
     const box = $('msgBox'), me = $('msgWho').value;

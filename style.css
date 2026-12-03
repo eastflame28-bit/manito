@@ -407,3 +407,12 @@ img.pixel { image-rendering: pixelated; }
 .emo-tag img { width: 24px; height: 24px; object-fit: contain; }
 @media (prefers-reduced-motion: reduce) { .emo-msg img { animation: none; } }
 .bubble { white-space: normal; } .bubble .txt { white-space: pre-wrap; }
+/* 받은 메시지에 반응 남기기 */
+.react-pick { align-self: flex-start; display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 4px 4px; }
+button.rx { min-height: 32px; padding: 2px 10px 2px 7px; font-size: .82rem; border-width: 2px; border-radius: 999px; background: #fff; box-shadow: none; display: inline-flex; align-items: center; gap: 3px; color: var(--muted); }
+button.rx:hover:not(:disabled) { box-shadow: none; transform: none; background: var(--sun-soft); }
+button.rx[aria-pressed="true"] { background: var(--sun); color: var(--ink); box-shadow: 2px 2px 0 var(--ink); animation: rxPop .35s cubic-bezier(.3,1.6,.5,1); }
+@keyframes rxPop { from { transform: scale(.7); } to { transform: none; } }
+.react-got { display: inline-block; margin-top: 6px; background: var(--sun); border: 2px solid var(--ink); border-radius: 999px; padding: 1px 10px; font-size: .85rem; font-weight: 800; }
+.react-tag { display: inline-block; margin-top: 3px; background: var(--sun-soft); border: 2px solid var(--ink); border-radius: 999px; padding: 0 8px; font-size: .8rem; }
+@media (prefers-reduced-motion: reduce) { button.rx[aria-pressed="true"] { animation: none; } }
