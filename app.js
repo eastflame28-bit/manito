@@ -25,7 +25,14 @@ const STU_KEY = 'mn-student';
 let A, F, auth, db; // Firebase 모듈과 인스턴스
 let revealTimer = null;
 let revealFails = 0, revealLock = 0; // 마니또 보기 비밀번호 틀린 횟수
-let stampFlash = null; // 방금 도장을 받은 날짜 (쾅! 효과)
+let stampFlash = null;
+let mnTimer = null; // 선생님 화면: 마니또 이름 다시 가리기
+// 선생님 화면에서 마니또 이름은 평소에 ●●●로 가려 둠 ("마니또 보기"를 누르면 보임)
+const mnSpan = v => `<span class="pin-hidden" data-mn="${esc(v)}">●●●</span>`;
+function applyMn() {
+  const on = document.getElementById('showMn')?.getAttribute('aria-pressed') === 'true';
+  document.querySelectorAll('[data-mn]').forEach(el => { el.textContent = on ? el.dataset.mn : '●●●'; el.classList.toggle('pin-hidden', !on); });
+} // 방금 도장을 받은 날짜 (쾅! 효과)
 const CHALLENGE_DAYS = [10, 15, 20];
 const challengeOf = room => (CHALLENGE_DAYS.includes(room.challengeDays) ? room.challengeDays : 10);
 let chatOff = null; // 열려 있는 메시지 실시간 연결 끊기
@@ -666,7 +673,7 @@ async function teacherRoom(code) {
     return `<tr>
       <td><b>${esc(n)}</b></td>
       <td class="pin"><span class="pin-hidden" data-pin="${esc(secrets[n] || '')}">●●●●</span></td>
-      <td>${s.manito ? esc(s.manito) : '<span class="no">미등록</span>'}</td>
+      <td>${s.manito ? mnSpan(s.manito) : '<span class="no">미등록</span>'}</td>
       <td>${t ? `${t.done ? '<span class="ok">✓</span> ' : ''}${esc(t.mission)}` : '<span class="no">아직 안 뽑음</span>'}</td>
       <td>${done >= N ? '🏅 ' : ''}${Math.min(done, N)} / ${N}</td>
       <td>${(s.weeklyDone || {})[weekly] ? '<span class="ok">✓</span>' : '<span class="no">–</span>'}</td>
@@ -701,7 +708,8 @@ async function teacherRoom(code) {
 
     <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px">
         <h2 style="margin:0">학생 현황</h2>
-        <div class="row"><button class="ghost small" id="showPins" aria-pressed="false">비밀번호 보기</button>
+        <div class="row"><button class="ghost small" id="showMn" aria-pressed="false" title="TV에 띄울 때 아이들이 보지 않게 평소에는 가려져 있어요">마니또 보기</button>
+          <button class="ghost small" id="showPins" aria-pressed="false">비밀번호 보기</button>
           <button class="ghost small" id="print">비밀번호 쪽지 인쇄</button></div></div>
       ${names.length ? `<div class="table-wrap"><table>
         <thead><tr><th>이름</th><th>비밀번호</th><th>마니또</th><th>오늘의 미션 (${esc(md(today))})</th><th>도장</th><th>이번 주</th><th>관리</th></tr></thead>
@@ -760,11 +768,13 @@ async function teacherRoom(code) {
       box.innerHTML = all.length ? `<div class="table-wrap"><table>
         <thead><tr><th>시간</th><th>보낸 사람 → 받는 사람</th><th>내용</th><th></th></tr></thead>
         <tbody>${all.map(m => {
-          const santa = santaOf(m.owner) || '(마니또 없음)';
-          const pair = m.dir === 'fromSanta' ? `${esc(santa)} <span class="sub">(마니또)</span> → ${esc(m.owner)}` : `${esc(m.owner)} → ${esc(santa)} <span class="sub">(마니또)</span>`;
+          const sn = santaOf(m.owner);
+          const santa = sn ? mnSpan(sn) : '(마니또 없음)';
+          const pair = m.dir === 'fromSanta' ? `${santa} <span class="sub">(마니또)</span> → ${esc(m.owner)}` : `${esc(m.owner)} → ${santa} <span class="sub">(마니또)</span>`;
           return `<tr><td>${esc(hm(m.ms))}</td><td>${pair}</td><td style="white-space:normal;min-width:240px">${esc(m.text)}</td>
             <td><button class="danger small" data-msg="${esc(m.owner)}/${esc(m.id)}">지우기</button></td></tr>`;
         }).join('')}</tbody></table></div>` : '<p class="hint" style="margin:0">아직 메시지가 없어요.</p>';
+      applyMn();
       box.querySelectorAll('[data-msg]').forEach(b => {
         b.onclick = async () => {
           if (!confirm('이 메시지를 지울까요? 학생 화면에서도 사라지고 되돌릴 수 없어요.')) return;
@@ -785,6 +795,16 @@ async function teacherRoom(code) {
       try { await F.updateDoc(roomRef, { challengeDays: d }); toast(`도전 기간을 ${d}일로 바꿨어요`); reload(); } catch (e) { toast(errText(e)); }
     };
   });
+
+  // 마니또 이름: 평소에는 ●●●로 가리고, 누르면 30초 동안 보여요 (TV에 띄워도 안전하게)
+  const mnBtn = $('showMn');
+  const setMn = on => {
+    clearTimeout(mnTimer);
+    if (mnBtn) { mnBtn.setAttribute('aria-pressed', String(on)); mnBtn.textContent = on ? '마니또 가리기' : '마니또 보기'; }
+    applyMn();
+    if (on) mnTimer = setTimeout(() => setMn(false), 30000);
+  };
+  if (mnBtn) mnBtn.onclick = () => setMn(mnBtn.getAttribute('aria-pressed') !== 'true');
 
   const pinBtn = $('showPins');
   pinBtn.onclick = () => {
