@@ -22,6 +22,10 @@ const STU_KEY = 'mn-student';
 
 let A, F, auth, db; // Firebase 모듈과 인스턴스
 let revealTimer = null;
+let revealFails = 0, revealLock = 0; // 마니또 보기 비밀번호 틀린 횟수
+let stampFlash = null; // 방금 도장을 받은 날짜 (쾅! 효과)
+const CHALLENGE_DAYS = [10, 15, 20];
+const challengeOf = room => (CHALLENGE_DAYS.includes(room.challengeDays) ? room.challengeDays : 10);
 let chatOff = null; // 열려 있는 메시지 실시간 연결 끊기
 function stopChat() { if (chatOff) { chatOff(); chatOff = null; } }
 const atMs = d => { const a = d.data({ serverTimestamps: 'estimate' }).at; return a ? a.toMillis() : Date.now(); };
@@ -332,6 +336,32 @@ function studentRegister(ctx) {
   };
 }
 
+// 마니또 도장판: 미션을 완료한 날마다 캐릭터 도장이 하나씩 찍혀요
+function stampBoard(room, hist) {
+  const N = challengeOf(room);
+  const done = hist.filter(d => d.done);
+  const count = Math.min(done.length, N);
+  const chars = ['bani', 'oli', 'rimi'];
+  const cells = Array.from({ length: N }, (_, i) => {
+    const d = done[i];
+    if (!d) return `<li class="stamp"><span class="num">${i + 1}</span></li>`;
+    const rot = ((i * 37) % 25) - 12;
+    const pop = d.date === stampFlash ? ' pop' : '';
+    return `<li class="stamp on${pop}" style="--r:${rot}deg" aria-label="${i + 1}번째 도장, ${esc(md(d.date))}">
+      <span class="ink"><img src="img/${chars[i % 3]}.webp" alt=""></span><span class="when">${esc(d.date.slice(5).replace("-", "/").replace(/^0/, "").replace("/0", "/"))}</span></li>`;
+  }).join('');
+  stampFlash = null;
+  const clear = count >= N;
+  return `<div class="card stamp-card${clear ? ' clear' : ''}">
+    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+      <span class="tag" style="margin:0">🏅 마니또 도장판 · 도전 ${N}일</span>
+      <span class="stat"><b class="big-count">${count}</b> / ${N}</span></div>
+    <div class="stamp-bar" aria-hidden="true"><span style="width:${Math.round(count / N * 100)}%"></span></div>
+    <ol class="stamps">${cells}</ol>
+    <p class="hint" style="margin:10px 0 0">${clear ? '🎉 <b>도전 성공!</b> 정말 멋진 마니또예요!' : `오늘의 미션을 완료하면 도장이 쾅! 찍혀요. ${N - count}개 남았어요.`}</p>
+  </div>`;
+}
+
 function studentMain(ctx) {
   const { room, stu } = ctx;
   const days = stu.days || {};
@@ -351,7 +381,13 @@ function studentMain(ctx) {
     <div class="card has-char">${CH('didi', 'pixel wiggle')}<span class="tag navy">🔒 나만 보기</span>
       <div class="secret"><div><div class="hint" style="margin:0">${esc(ctx.name)}의 마니또</div>
         <div class="secret-name hidden" id="sn" aria-live="polite">●●●</div></div>
-        <button class="ghost" id="reveal" aria-pressed="false">눌러서 보기</button></div></div>
+        <button class="ghost" id="reveal" aria-pressed="false">눌러서 보기</button></div>
+      <form id="pinForm" class="pin-check" hidden>
+        <label for="pinChk">🔑 내 비밀번호 4자리를 넣으면 보여요</label>
+        <div class="row"><input type="password" id="pinChk" class="grow" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off">
+          <button class="primary small" style="width:auto" id="pinOk">확인</button><button type="button" class="ghost small" id="pinCancel">취소</button></div>
+        <div id="pinErr" aria-live="polite"></div>
+      </form></div>
     <div class="card has-char coral">${CH('oli')}<span class="tag navy">💌 비밀 메시지</span>
       <div class="chat-btns">
         <button class="ghost" id="chatTarget">🎁 내가 챙기는 친구에게<span class="badge" id="bd-target" hidden></span></button>
@@ -363,6 +399,7 @@ function studentMain(ctx) {
     <div class="card has-char sun" id="dailyCard">${CH('rimi', 'wiggle')}<span class="tag sun">오늘의 미션 · ${esc(md(today))}</span>
       ${t ? `<div class="mission" id="tm">${esc(t.mission)}</div>${check('td', t.done, t.done ? '완료했어요!' : '오늘 미션을 했으면 체크해요')}`
           : `<p class="hint">하루에 한 번, 오늘 할 미션을 뽑아요.</p><div class="mission" id="tm" aria-live="polite">?</div><button class="primary" id="draw">🎲 오늘의 미션 뽑기</button>`}</div>
+    ${stampBoard(room, hist)}
     <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:6px">
         <span class="tag navy" style="margin:0">지난 미션</span><span class="stat">완료 ${doneCount} / ${hist.length}</span></div>
       ${past.length ? `<ul class="history">${past.map(d => `<li class="${d.done ? 'done' : ''}"><label><input type="checkbox" data-date="${esc(d.date)}"${d.done ? ' checked' : ''}><span class="d">${esc(md(d.date))}</span><span class="m">${esc(d.mission)}</span></label></li>`).join('')}</ul>`
@@ -375,13 +412,43 @@ function studentMain(ctx) {
   $('chatSanta').onclick = () => studentChat(ctx, 'santa');
   showUnread(ctx);
 
-  const sn = $('sn'), rv = $('reveal');
+  // 내 마니또 보기: 비밀번호를 한 번 더 확인해야 보여요 (옆 친구가 몰래 못 보게)
+  const sn = $('sn'), rv = $('reveal'), pf = $('pinForm'), pc = $('pinChk');
   const hide = () => { sn.textContent = '●●●'; sn.classList.add('hidden'); rv.textContent = '눌러서 보기'; rv.setAttribute('aria-pressed', 'false'); };
+  const closePin = () => { pf.hidden = true; pc.value = ''; $('pinErr').innerHTML = ''; rv.hidden = false; };
   rv.onclick = () => {
     clearTimeout(revealTimer);
     if (rv.getAttribute('aria-pressed') === 'true') return hide();
+    pf.hidden = false; rv.hidden = true; pc.focus();
+  };
+  $('pinCancel').onclick = () => { closePin(); rv.focus(); };
+  pc.onkeydown = e => { if (e.key === 'Escape') { closePin(); rv.focus(); } };
+  pf.onsubmit = async ev => {
+    ev.preventDefault();
+    const err = $('pinErr');
+    if (Date.now() < revealLock) { err.innerHTML = `<div class="msg">잠시 뒤에 다시 해 주세요. (${Math.ceil((revealLock - Date.now()) / 1000)}초)</div>`; return; }
+    const pin = pc.value.trim();
+    if (!/^\d{4}$/.test(pin)) { err.innerHTML = '<div class="msg">숫자 4자리를 넣어 주세요.</div>'; pc.focus(); return; }
+    $('pinOk').disabled = true;
+    let ok = false;
+    if (!auth.currentUser) { err.innerHTML = '<div class="msg">다시 로그인해 주세요.</div>'; $('pinOk').disabled = false; return; }
+    try { // 이 기기 접속 기록에 저장된 비밀번호와 비교 (서버에서 확인)
+      const s = await F.getDoc(F.doc(db, 'rooms', ctx.code, 'sessions', auth.currentUser.uid));
+      ok = s.exists() && s.data().pin === pin;
+    } catch (e) { err.innerHTML = `<div class="msg">${esc(errText(e))}</div>`; $('pinOk').disabled = false; return; }
+    $('pinOk').disabled = false;
+    if (!ok) {
+      revealFails++;
+      if (revealFails >= 3) { revealLock = Date.now() + 30000; revealFails = 0; }
+      pc.value = ''; pc.focus();
+      pf.classList.remove('shake'); void pf.offsetWidth; pf.classList.add('shake');
+      err.innerHTML = '<div class="msg">비밀번호가 맞지 않아요.</div>';
+      return;
+    }
+    revealFails = 0;
+    closePin();
     sn.textContent = stu.manito; sn.classList.remove('hidden');
-    rv.textContent = '가리기'; rv.setAttribute('aria-pressed', 'true');
+    rv.textContent = '가리기'; rv.setAttribute('aria-pressed', 'true'); rv.focus();
     revealTimer = setTimeout(hide, 5000);
   };
 
@@ -397,9 +464,12 @@ function studentMain(ctx) {
     }
   };
   if ($('wk')) $('wk').onchange = e => save({ weeklyDone: { [weekly]: e.target.checked } }, e.target.checked ? '이번 주 미션 완료! 🎉' : '', e.target);
-  if ($('td')) $('td').onchange = e => save({ days: { [today]: { done: e.target.checked } } }, e.target.checked ? '오늘 미션 완료! 👏' : '', e.target);
+  if ($('td')) $('td').onchange = e => { if (e.target.checked) stampFlash = today; save({ days: { [today]: { done: e.target.checked } } }, e.target.checked ? '오늘 미션 완료! 도장 쾅! 🏅' : '', e.target); };
   document.querySelectorAll('.history input').forEach(box => {
-    box.onchange = () => save({ days: { [box.dataset.date]: { done: box.checked } } }, box.checked ? '체크했어요' : '체크를 풀었어요', box);
+    box.onchange = () => {
+      if (box.checked) stampFlash = box.dataset.date;
+      save({ days: { [box.dataset.date]: { done: box.checked } } }, box.checked ? '체크했어요. 도장 쾅! 🏅' : '체크를 풀었어요', box);
+    };
   });
 
   if ($('draw')) $('draw').onclick = async () => {
@@ -583,6 +653,7 @@ async function teacherRoom(code) {
   const regCount = names.filter(n => students[n] && students[n].manito).length;
   const todayDone = names.filter(n => ((students[n] || {}).days || {})[today]?.done).length;
   const weekDone = names.filter(n => ((students[n] || {}).weeklyDone || {})[weekly]).length;
+  const N = challengeOf(room);
 
   const rowHtml = n => {
     const s = students[n] || {};
@@ -595,7 +666,7 @@ async function teacherRoom(code) {
       <td class="pin"><span class="pin-hidden" data-pin="${esc(secrets[n] || '')}">●●●●</span></td>
       <td>${s.manito ? esc(s.manito) : '<span class="no">미등록</span>'}</td>
       <td>${t ? `${t.done ? '<span class="ok">✓</span> ' : ''}${esc(t.mission)}` : '<span class="no">아직 안 뽑음</span>'}</td>
-      <td>${done} / ${keys.length}</td>
+      <td>${done >= N ? '🏅 ' : ''}${Math.min(done, N)} / ${N}</td>
       <td>${(s.weeklyDone || {})[weekly] ? '<span class="ok">✓</span>' : '<span class="no">–</span>'}</td>
       <td><div class="actions">
         <button class="ghost small" data-act="reset" data-name="${esc(n)}" title="마니또를 다시 고르게 해요">마니또 초기화</button>
@@ -621,12 +692,17 @@ async function teacherRoom(code) {
       </div>
     </div>
 
+    <div class="card"><div class="row" style="justify-content:space-between">
+        <div><h2 style="margin:0">🏅 도전 기간</h2><p class="hint" style="margin:2px 0 0">학생 화면의 마니또 도장판 칸 수가 바뀌어요. (미션 기록은 그대로)</p></div>
+        <div class="row" role="group" aria-label="도전 기간">${CHALLENGE_DAYS.map(d => `<button class="ghost small seg" data-days="${d}" aria-pressed="${d === N}">${d}일</button>`).join('')}</div></div>
+    </div>
+
     <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px">
         <h2 style="margin:0">학생 현황</h2>
         <div class="row"><button class="ghost small" id="showPins" aria-pressed="false">비밀번호 보기</button>
           <button class="ghost small" id="print">비밀번호 쪽지 인쇄</button></div></div>
       ${names.length ? `<div class="table-wrap"><table>
-        <thead><tr><th>이름</th><th>비밀번호</th><th>마니또</th><th>오늘의 미션 (${esc(md(today))})</th><th>일일 완료</th><th>이번 주</th><th>관리</th></tr></thead>
+        <thead><tr><th>이름</th><th>비밀번호</th><th>마니또</th><th>오늘의 미션 (${esc(md(today))})</th><th>도장</th><th>이번 주</th><th>관리</th></tr></thead>
         <tbody>${names.map(rowHtml).join('')}</tbody></table></div>`
                      : '<p class="hint" style="margin:0">아직 학생이 없어요. 아래에서 명단을 넣어 주세요.</p>'}
     </div>
@@ -699,6 +775,14 @@ async function teacherRoom(code) {
     $('msgLoad').disabled = false; $('msgLoad').textContent = '다시 불러오기';
   };
   $('msgLoad').onclick = loadMsgs;
+
+  document.querySelectorAll('.seg').forEach(b => {
+    b.onclick = async () => {
+      const d = Number(b.dataset.days);
+      if (d === N) return;
+      try { await F.updateDoc(roomRef, { challengeDays: d }); toast(`도전 기간을 ${d}일로 바꿨어요`); reload(); } catch (e) { toast(errText(e)); }
+    };
+  });
 
   const pinBtn = $('showPins');
   pinBtn.onclick = () => {

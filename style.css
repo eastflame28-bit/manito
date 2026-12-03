@@ -172,6 +172,40 @@ td.pin { font-variant-numeric: tabular-nums; font-weight: 900; letter-spacing: .
 .bubble.me { align-self: flex-end; background: var(--lime-soft); border-bottom-right-radius: 4px; }
 .bubble .who { font-size: .75rem; font-weight: 900; color: var(--muted); margin-bottom: 2px; }
 
+/* ───── 마니또 보기 비밀번호 ───── */
+.pin-check { margin-top: 12px; padding-top: 12px; border-top: 2px dashed var(--line); }
+.pin-check label { display: block; font-size: .95rem; margin-bottom: 8px; }
+.pin-check input { letter-spacing: .4em; text-align: center; font-size: 1.3rem; }
+.pin-check .msg { margin: 10px 0 0; }
+.shake { animation: shake .4s; }
+@keyframes shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
+
+/* ───── 마니또 도장판 ───── */
+.big-count { font-size: 1.6rem; color: var(--ink); }
+.stamp-bar { height: 12px; border: 2px solid var(--ink); border-radius: 999px; background: #fff; overflow: hidden; margin-bottom: 14px; }
+.stamp-bar span { display: block; height: 100%; background: repeating-linear-gradient(-45deg, var(--coral) 0 8px, #ff9ca1 8px 16px); border-right: 2px solid var(--ink); transition: width .6s ease; }
+.stamps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px 8px; }
+.stamp { aspect-ratio: 1; border: 2.5px dashed #a9c4da; border-radius: 50%; display: grid; place-items: center; position: relative; background: #f6fbff; }
+.stamp .num { font-size: 1.15rem; color: #8aa6bd; }
+.stamp.on { border: 0; background: none; }
+/* 빨간 인주 도장 느낌: 두 겹 동그라미 + 살짝 기울어짐 */
+.stamp .ink { width: 100%; height: 100%; border-radius: 50%; display: grid; place-items: center; transform: rotate(var(--r, 0deg));
+  background: #fff4f4; border: 3px solid #e0353b; box-shadow: inset 0 0 0 3px #fff4f4, inset 0 0 0 5px #e0353b; }
+.stamp .ink img { width: 64%; height: auto; }
+.stamp .when { position: absolute; bottom: -16px; left: 0; right: 0; text-align: center; font-size: .78rem; color: #c0262c; white-space: nowrap; }
+.stamps:has(.on) { row-gap: 22px; }
+.stamp.pop .ink { animation: stampIn .55s cubic-bezier(.2, .9, .3, 1.2) both; }
+@keyframes stampIn {
+  0% { transform: scale(2.4) rotate(calc(var(--r, 0deg) - 20deg)); opacity: 0; }
+  55% { transform: scale(.88) rotate(var(--r, 0deg)); opacity: 1; }
+  75% { transform: scale(1.06) rotate(var(--r, 0deg)); }
+  100% { transform: scale(1) rotate(var(--r, 0deg)); }
+}
+.stamp-card.clear { background: var(--sun-soft); }
+
+/* 선생님: 도전 기간 고르기 */
+.seg[aria-pressed="true"] { background: var(--sun); }
+
 /* ───── 입장 화면 (스플래시) ───── */
 /* 통통 튀며 떨어지기: 빠르게 떨어져 → 납작 → 튀어 오름 → 작게 한 번 더 */
 @keyframes drop {
@@ -246,6 +280,6 @@ td.pin { font-variant-numeric: tabular-nums; font-weight: 900; letter-spacing: .
 
 @media (prefers-reduced-motion: reduce) {
   .spin, .hero img, .char.wiggle, .center img, .drawing .char,
-  .sp-c, .sp-title span, .sp-sub, .modal-card, .big-rules li, .modal, .modal.out .modal-card { animation: none; }
+  .sp-c, .sp-title span, .sp-sub, .modal-card, .big-rules li, .modal, .modal.out .modal-card, .stamp.pop .ink, .shake { animation: none; }
   * { transition: none !important; }
 }
