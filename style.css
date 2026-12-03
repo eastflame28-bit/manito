@@ -339,3 +339,50 @@ td.pin { font-variant-numeric: tabular-nums; font-weight: 900; letter-spacing: .
   .confetti { display: none; }
   * { transition: none !important; }
 }
+
+/* ── 학교 이름 · 마니또 짝 정하기 ── */
+.school-line { margin-bottom: 2px; }
+.info-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; align-items: end; margin-bottom: 8px; }
+.info-form .field { margin: 0; }
+.info-form button { width: auto; }
+@media (max-width: 560px) { .info-form { grid-template-columns: 1fr; } }
+.mode-tabs { margin: 4px 0 14px; }
+.draw-stage { background: #fff; border: 2px solid var(--ink); border-radius: 18px; padding: 16px; display: grid; gap: 12px; justify-items: center; text-align: center; margin-bottom: 12px; }
+.draw-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; min-height: 40px; }
+.chip { --c: var(--sun-soft); background: var(--c); border: 2px solid var(--ink); border-radius: 999px; padding: 5px 12px; font-size: .98rem; box-shadow: 2px 2px 0 var(--ink); }
+.chip:nth-child(3n+1) { --c: var(--lime-soft); }
+.chip:nth-child(3n+2) { --c: var(--coral-soft); }
+.draw-stage.spinning .chip { animation: chipJump .22s ease-in-out infinite alternate; animation-delay: calc(var(--i) * -37ms); }
+.draw-stage.done .chip { animation: chipPop .5s cubic-bezier(.3,1.6,.5,1) both; animation-delay: calc(var(--i) * 30ms); }
+@keyframes chipJump { from { transform: translateY(0) rotate(-4deg); } to { transform: translateY(-9px) rotate(4deg); } }
+@keyframes chipPop { 0% { transform: scale(.6); } 100% { transform: scale(1); } }
+.draw-stage #doDraw { width: auto; padding-left: 28px; padding-right: 28px; }
+.pair-table td:nth-child(2) { color: var(--muted); width: 1%; }
+.pair-table select { width: auto; min-width: 150px; padding: 6px 10px; }
+.pair-table tr.bad td { background: var(--coral-soft); }
+.pair-table .warn { margin-left: 6px; color: #c0392b; font-size: .9rem; }
+.send-box { display: grid; gap: 10px; margin-top: 14px; }
+.send-box .check { font-weight: 400; }
+.wait-card { text-align: center; }
+.wait-title { font-size: 1.5rem; margin: 10px 0 6px; line-height: 1.35; }
+.mn-pop { text-align: center; }
+.mp-box { position: relative; width: 120px; margin: 0 auto 8px; }
+.mp-box img { width: 100%; height: auto; animation: wiggle 2.4s ease-in-out infinite; }
+.mp-q { position: absolute; right: -10px; top: -8px; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; background: var(--sun); border: 3px solid var(--ink); font-size: 1.4rem; box-shadow: 2px 2px 0 var(--ink); }
+.mp-text { font-size: 1.1rem; line-height: 1.55; margin: 4px 0 16px; }
+@media (prefers-reduced-motion: reduce) { .draw-stage .chip, .mp-box img { animation: none !important; } }
+/* 가려진 마니또 이름: 눌러서 하나씩 보기 */
+button.mn-mask { all: unset; cursor: pointer; font: inherit; font-weight: 800; padding: 1px 6px; border-radius: 8px; border: 2px dashed transparent; }
+button.mn-mask.pin-hidden { color: #c9bfae; border-color: #e3dccd; }
+button.mn-mask:hover { background: var(--sun-soft); }
+button.mn-mask:focus-visible { outline: 3px solid #3b82f6; outline-offset: 2px; }
+/* 학생별 비밀 메시지 */
+.msg-sum { background: #fff; border: 2px solid var(--ink); border-radius: 14px; padding: 10px 14px; margin-bottom: 6px; }
+.msg-h { font-size: 1.05rem; margin: 16px 0 8px; }
+.io { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 2px solid var(--ink); font-size: .85rem; white-space: nowrap; }
+.io.out { background: var(--lime-soft); }
+.io.in { background: var(--coral-soft); }
+/* 오늘의 미션 한 번 더 뽑기 */
+.reroll { width: auto; margin: 0 0 10px; }
+.reroll-used { margin: 0 0 10px; }
+button.mn-mask:hover, button.mn-mask:active { transform: none; box-shadow: none; }

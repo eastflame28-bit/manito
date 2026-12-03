@@ -21,6 +21,7 @@ const DEFAULT_WEEKLY = [
 ];
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 헷갈리는 0/O, 1/I 제외
 const STU_KEY = 'mn-student';
+const SCHOOL_KEY = 'mn-school'; // 선생님 기기에 학교 이름 기억 (다음 반 만들 때 미리 채움)
 
 let A, F, auth, db; // Firebase 모듈과 인스턴스
 let revealTimer = null;
@@ -40,11 +41,17 @@ const stickerHtml = (kind, size = '') => {
   return s ? `<span class="sticker ${kind} ${size}"><img src="img/${s.img}.webp" alt=""></span>` : '';
 }; // 선생님 화면: 마니또 이름 다시 가리기
 // 선생님 화면에서 마니또 이름은 평소에 ●●●로 가려 둠 ("마니또 보기"를 누르면 보임)
-const mnSpan = v => `<span class="pin-hidden" data-mn="${esc(v)}">●●●</span>`;
+// 가려진 이름(●●●)은 선생님이 하나씩 눌러서 볼 수도 있어요
+const mnSpan = v => `<button type="button" class="mn-mask pin-hidden" data-mn="${esc(v)}" aria-pressed="false" title="눌러서 보기 / 다시 가리기">●●●</button>`;
+const setMask = (el, on) => { el.textContent = on ? el.dataset.mn : '●●●'; el.classList.toggle('pin-hidden', !on); el.setAttribute('aria-pressed', String(on)); };
 function applyMn() {
   const on = document.getElementById('showMn')?.getAttribute('aria-pressed') === 'true';
-  document.querySelectorAll('[data-mn]').forEach(el => { el.textContent = on ? el.dataset.mn : '●●●'; el.classList.toggle('pin-hidden', !on); });
-} // 방금 도장을 받은 날짜 (쾅! 효과)
+  document.querySelectorAll('[data-mn]').forEach(el => setMask(el, on));
+}
+document.addEventListener('click', e => {
+  const el = e.target.closest && e.target.closest('.mn-mask');
+  if (el) setMask(el, el.getAttribute('aria-pressed') !== 'true');
+}); // 방금 도장을 받은 날짜 (쾅! 효과)
 const CHALLENGE_DAYS = [10, 15, 20];
 const challengeOf = room => (CHALLENGE_DAYS.includes(room.challengeDays) ? room.challengeDays : 10);
 let chatOff = null; // 열려 있는 메시지 실시간 연결 끊기
@@ -303,7 +310,7 @@ async function studentLoad(code, name) {
     ]);
     if (!r.exists()) throw new Error('반을 찾지 못했어요.');
     const ctx = { code, name, room: r.data(), stu: s.exists() ? s.data() : {} };
-    if (!ctx.stu.manito) return studentRegister(ctx);
+    if (!ctx.stu.manito) return ctx.room.assignMode === 'teacher' ? studentWait(ctx) : studentRegister(ctx);
     // 선생님이 보낸 메시지(반 전체 + 나에게)와 칭찬 스티커
     const opt = p => p.then(x => x.docs).catch(() => []);
     const [notices, mine, stks] = await Promise.all([
@@ -332,10 +339,26 @@ async function studentLogout(code) {
   toast('나갔어요. 다음 친구에게 넘겨줘도 돼요');
 }
 
+const roomHead = room => `<div>${room.school ? `<div class="sub school-line">🏫 ${esc(room.school)}</div>` : ''}<h1>${esc(room.name || '우리 반 마니또')}</h1></div>`;
+
+// 선생님이 아직 짝을 보내지 않았을 때
+function studentWait(ctx) {
+  app.innerHTML = `
+    <header>${roomHead(ctx.room)}<button class="ghost small" id="out">나가기</button></header>
+    <div class="card has-char sun wait-card">${CH('rimi', 'wiggle')}
+      <span class="tag sun">⏳ 조금만 기다려요</span>
+      <p class="wait-title">선생님이 마니또 짝을<br>정하고 있어요</p>
+      <p class="hint">짝이 정해지면 여기에서 <b>내가 몰래 챙길 친구</b>를 확인할 수 있어요.</p>
+      <button class="primary" id="again">🔄 다시 확인하기</button>
+    </div>${rulesHtml()}`;
+  $('out').onclick = () => studentLogout(ctx.code);
+  $('again').onclick = () => studentLoad(ctx.code, ctx.name);
+}
+
 function studentRegister(ctx) {
   const others = (ctx.room.students || []).filter(n => n !== ctx.name);
   app.innerHTML = `
-    <header><h1>${esc(ctx.room.name || '우리 반 마니또')}</h1><button class="ghost small" id="out">나가기</button></header>
+    <header>${roomHead(ctx.room)}<button class="ghost small" id="out">나가기</button></header>
     <div class="card has-char sun">${CH('rimi', 'wiggle')}
       <span class="tag sun">처음 한 번만</span>
       <p style="margin:4px 0 16px;font-weight:700;font-size:1.1rem">${esc(ctx.name)}, 제비뽑기로 뽑은 친구를 골라 주세요.</p>
@@ -398,10 +421,46 @@ function markTeacherSeen(ctx) {
   if (lastMsg > (seen.teacher || 0)) patch.teacher = lastMsg;
   const fresh = (ctx.stickers || []).filter(s => s.ms > (seen.sticker || 0));
   if (fresh.length) patch.sticker = Math.max(...fresh.map(s => s.ms));
+  const asg = ctx.stu.assignedAt && ctx.stu.assignedAt.toMillis ? ctx.stu.assignedAt.toMillis() : 0;
+  const newPair = asg > (seen.manito || 0);
+  if (newPair) patch.manito = asg;
   if (!Object.keys(patch).length) return;
   ctx.stu.seen = { ...seen, ...patch };
   F.setDoc(F.doc(db, 'rooms', ctx.code, 'students', ctx.name), { seen: patch }, { merge: true }).catch(() => {});
-  if (fresh.length) stickerPopup(fresh);
+  const stk = () => { if (fresh.length) stickerPopup(fresh); };
+  if (newPair) manitoPopup(stk); else stk();
+}
+
+// 선생님이 마니또 짝을 보내 줬을 때 (이름은 여기서 보여 주지 않고, "나만 보기"에서 비밀번호로 확인)
+function manitoPopup(after) {
+  const back = document.activeElement;
+  const el = document.createElement('div');
+  el.className = 'modal';
+  el.innerHTML = `
+    <div class="modal-card mn-pop" role="dialog" aria-modal="true" aria-labelledby="mpTitle">
+      <div class="confetti" aria-hidden="true">${Array.from({ length: 14 }, (_, i) => `<i style="--i:${i}"></i>`).join('')}</div>
+      <div class="mp-box" aria-hidden="true"><img src="img/friends.webp" alt=""><span class="mp-q">?</span></div>
+      <span class="tag sun">🎁 도착했어요!</span>
+      <h2 class="modal-title" id="mpTitle">내 마니또가 정해졌어요!</h2>
+      <p class="mp-text">누구인지는 <b>🔒 나만 보기</b>에서<br>비밀번호를 넣으면 볼 수 있어요.<br>옆 친구가 보지 않게 조심해요 🤫</p>
+      <button class="primary" id="mpOk">확인하러 가기</button>
+    </div>`;
+  document.body.appendChild(el);
+  const ok = el.querySelector('#mpOk');
+  const onKey = e => { if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); if (e.key === 'Escape') close(false); } };
+  const close = go => {
+    document.removeEventListener('keydown', onKey);
+    el.classList.add('out');
+    setTimeout(() => {
+      el.remove();
+      const rv = $('reveal');
+      if (go && rv) { rv.scrollIntoView({ block: 'center' }); rv.click(); } else if (back && back.focus) back.focus();
+      if (after) after();
+    }, REDUCE ? 0 : 450);
+  };
+  document.addEventListener('keydown', onKey);
+  ok.onclick = () => close(true);
+  ok.focus();
 }
 
 function stickerPopup(fresh) {
@@ -471,7 +530,7 @@ function studentMain(ctx) {
   const check = (id, done, text) => `<label class="check${done ? ' done' : ''}" for="${id}"><input type="checkbox" id="${id}"${done ? ' checked' : ''}><span>${esc(text)}</span></label>`;
 
   app.innerHTML = `
-    <header><h1>${esc(room.name || '우리 반 마니또')}</h1>
+    <header>${roomHead(room)}
       <div class="head-right"><span class="day-badge">${dayNo}일차</span><button class="ghost small" id="out">나가기</button></div></header>
     ${teacherMsgCard(ctx)}
     <div class="card has-char">${CH('didi', 'pixel wiggle')}<span class="tag navy">🔒 나만 보기</span>
@@ -493,7 +552,7 @@ function studentMain(ctx) {
       <div class="mission">${esc(weekly || '선생님이 곧 알려 줄 거예요')}</div>
       ${weekly ? check('wk', weeklyDone, weeklyDone ? '이번 주 미션 완료!' : '이번 주 미션을 해냈으면 체크해요') : ''}</div>
     <div class="card has-char sun" id="dailyCard">${CH('rimi', 'wiggle')}<span class="tag sun">오늘의 미션 · ${esc(md(today))}</span>
-      ${t ? `<div class="mission" id="tm">${esc(t.mission)}</div>${check('td', t.done, t.done ? '완료했어요!' : '오늘 미션을 했으면 체크해요')}`
+      ${t ? `<div class="mission" id="tm" aria-live="polite">${esc(t.mission)}</div>${t.done ? '' : t.rerolled ? '<p class="hint reroll-used">🎲 오늘은 다시 뽑기를 이미 썼어요.</p>' : '<button class="ghost small reroll" id="reroll" title="하루에 한 번만 다른 미션으로 바꿀 수 있어요">🎲 한 번 더 뽑기 <span class="sub">(하루 1번)</span></button>'}${check('td', t.done, t.done ? '완료했어요!' : '오늘 미션을 했으면 체크해요')}`
           : `<p class="hint">하루에 한 번, 오늘 할 미션을 뽑아요.</p><div class="mission" id="tm" aria-live="polite">?</div><button class="primary" id="draw">🎲 오늘의 미션 뽑기</button>`}</div>
     ${stampBoard(room, hist)}
     ${stickerBoard(ctx)}
@@ -571,12 +630,16 @@ function studentMain(ctx) {
     };
   });
 
-  if ($('draw')) $('draw').onclick = async () => {
-    const btn = $('draw'), el = $('tm');
+  // 오늘의 미션 뽑기 / 한 번 더 뽑기(하루 1번, 지금 미션과 다른 것으로)
+  const drawMission = async (reroll) => {
+    const btn = $(reroll ? 'reroll' : 'draw'), el = $('tm');
+    if (reroll && !confirm('오늘의 미션을 다른 미션으로 바꿀까요?\n다시 뽑기는 하루에 한 번만 할 수 있어요.')) return;
+    const label = btn.innerHTML;
     btn.disabled = true; btn.textContent = '두근두근…'; $('dailyCard').classList.add('drawing');
     const all = (room.missions && room.missions.length) ? room.missions : DEFAULT_DAILY;
     const used = new Set(hist.map(d => d.mission));
     let pool = all.filter(m => !used.has(m));
+    if (!pool.length) pool = all.filter(m => !(reroll && t && m === t.mission));
     if (!pool.length) pool = all;
     const pick = pool[crypto.getRandomValues(new Uint32Array(1))[0] % pool.length];
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -584,14 +647,16 @@ function studentMain(ctx) {
     const tick = reduce ? null : setInterval(() => { el.textContent = all[i++ % all.length]; }, 80);
     const started = Date.now();
     try {
-      await F.setDoc(ref, { days: { [today]: { mission: pick, done: false } } }, { merge: true });
-      setTimeout(() => { clearInterval(tick); toast('오늘의 미션이 정해졌어요!'); studentLoad(ctx.code, ctx.name); },
+      await F.setDoc(ref, { days: { [today]: { mission: pick, done: false, ...(reroll ? { rerolled: true } : {}) } } }, { merge: true });
+      setTimeout(() => { clearInterval(tick); toast(reroll ? '새 미션으로 바꿨어요!' : '오늘의 미션이 정해졌어요!'); studentLoad(ctx.code, ctx.name); },
         Math.max(0, (reduce ? 0 : 1400) - (Date.now() - started)));
     } catch (e) {
-      clearInterval(tick); $('dailyCard').classList.remove('drawing'); el.textContent = '?'; btn.disabled = false; btn.textContent = '🎲 오늘의 미션 뽑기';
+      clearInterval(tick); $('dailyCard').classList.remove('drawing'); el.textContent = reroll ? t.mission : '?'; btn.disabled = false; btn.innerHTML = label;
       toast(errText(e));
     }
   };
+  if ($('draw')) $('draw').onclick = () => drawMission(false);
+  if ($('reroll')) $('reroll').onclick = () => drawMission(true);
 }
 
 /* ───────── 학생: 비밀 메시지 ───────── */
@@ -695,20 +760,24 @@ async function teacherHome() {
     <header><div><h1><img class="pixel" src="img/bandi.webp" alt="">선생님 화면</h1><div class="sub">${esc(u.email || '')}</div></div>
       <button class="ghost small" id="out">로그아웃</button></header>
     <div class="card has-char">${CH('friends')}<h2>내 반</h2>
-      ${rooms.length ? `<div class="room-list">${rooms.map(r => `<button class="room-item" data-code="${esc(r.code)}"><span><b>${esc(r.name)}</b><br><span class="sub">학생 ${(r.students || []).length}명</span></span><span class="sub">입장 코드 ${esc(r.code)} ›</span></button>`).join('')}</div>`
+      ${rooms.length ? `<div class="room-list">${rooms.map(r => `<button class="room-item" data-code="${esc(r.code)}"><span>${r.school ? `<span class="sub">${esc(r.school)}</span><br>` : ''}<b>${esc(r.name)}</b><br><span class="sub">학생 ${(r.students || []).length}명</span></span><span class="sub">입장 코드 ${esc(r.code)} ›</span></button>`).join('')}</div>`
                      : '<p class="hint" style="margin:0">아직 만든 반이 없어요. 아래에서 만들어 주세요.</p>'}
     </div>
     <div class="card lime"><h2>새 반 만들기</h2>
-      <form id="f" class="row"><input type="text" id="rn" class="grow" placeholder="예: 4학년 1반" required>
-        <button class="primary" style="width:auto" id="btn">만들기</button></form>
-      <p class="hint" style="margin:10px 0 0">만들면 학생 입장 코드가 자동으로 생겨요.</p>
+      <form id="f">
+        <div class="field"><label for="sc">🏫 학교 이름</label><input type="text" id="sc" maxlength="40" placeholder="예: 한빛초등학교" value="${esc(localStorage.getItem(SCHOOL_KEY) || '')}"></div>
+        <div class="field"><label for="rn">반 이름</label><input type="text" id="rn" maxlength="40" placeholder="예: 4학년 1반" required></div>
+        <button class="primary" id="btn">만들기</button></form>
+      <p class="hint" style="margin:10px 0 0">만들면 학생 입장 코드가 자동으로 생겨요. 학교 이름은 다음에 반을 만들 때도 미리 채워져요.</p>
     </div>`;
   $('out').onclick = async () => { await A.signOut(auth); home(); };
   document.querySelectorAll('.room-item').forEach(b => { b.onclick = () => teacherRoom(b.dataset.code); });
   $('f').onsubmit = async ev => {
     ev.preventDefault();
     const name = $('rn').value.trim();
+    const school = $('sc').value.trim();
     if (!name) return;
+    localStorage.setItem(SCHOOL_KEY, school);
     $('btn').disabled = true;
     try {
       let code;
@@ -717,7 +786,7 @@ async function teacherHome() {
         if (!(await F.getDoc(F.doc(db, 'rooms', code))).exists()) break;
       }
       await F.setDoc(F.doc(db, 'rooms', code), {
-        name, ownerUid: u.uid, students: [], missions: DEFAULT_DAILY, weekly: DEFAULT_WEEKLY[0], createdAt: F.serverTimestamp(),
+        name, school, assignMode: 'teacher', ownerUid: u.uid, students: [], missions: DEFAULT_DAILY, weekly: DEFAULT_WEEKLY[0], createdAt: F.serverTimestamp(),
       });
       toast(`"${name}"을(를) 만들었어요`);
       teacherRoom(code);
@@ -726,6 +795,184 @@ async function teacherHome() {
       toast(errText(e));
     }
   };
+}
+
+/* ───────── 마니또 짝 정하기 (선생님) ─────────
+   짝 = { 챙기는 학생: 챙김 받는 친구 }. 모두가 한 명을 챙기고, 한 명에게 챙김을 받아야 해요. */
+function shuffle(arr) {
+  const a = [...arr];
+  const r = new Uint32Array(a.length);
+  crypto.getRandomValues(r);
+  for (let i = a.length - 1; i > 0; i--) { const j = r[i] % (i + 1); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+// 한 줄로 이어지는 원(나윤→도헌→지민→…→나윤): 자기 자신도, 서로 챙기는 짝도 생기지 않아요 (3명 이상일 때)
+function drawCycle(names) {
+  const p = shuffle(names);
+  return Object.fromEntries(p.map((n, i) => [n, p[(i + 1) % p.length]]));
+}
+// 선생님이 정한 짝은 그대로 두고, 빈 칸만 무작위로 채워요
+function fillRest(names, pairs) {
+  const out = {};
+  names.forEach(n => { if (pairs[n] && pairs[n] !== n && names.includes(pairs[n])) out[n] = pairs[n]; });
+  const givers = names.filter(n => !out[n]);
+  const taken = new Set(Object.values(out));
+  if (taken.size !== Object.keys(out).length) return null; // 같은 친구가 두 번 골라져 있음
+  const recv = names.filter(n => !taken.has(n));
+  for (let t = 0; t < 300; t++) {
+    const r = shuffle(recv);
+    if (givers.every((g, i) => g !== r[i])) { givers.forEach((g, i) => { out[g] = r[i]; }); return out; }
+  }
+  // 남은 한 명이 자기 자신만 남은 경우: 다른 학생과 짝을 바꿔요
+  const x = givers[0], y = shuffle(names.filter(n => n !== x && out[n]))[0];
+  if (!y) return null;
+  out[x] = out[y]; out[y] = x;
+  return out;
+}
+function checkPairs(names, pairs) {
+  const empty = names.filter(n => !pairs[n]);
+  if (empty.length) return `아직 짝이 없는 학생: ${empty.join(', ')}`;
+  if (names.some(n => pairs[n] === n)) return '자기 자신을 고른 학생이 있어요.';
+  const cnt = {};
+  names.forEach(n => { cnt[pairs[n]] = (cnt[pairs[n]] || 0) + 1; });
+  const dup = Object.keys(cnt).filter(k => cnt[k] > 1);
+  if (dup.length) return `두 명 이상이 같은 친구를 골랐어요: ${dup.join(', ')}`;
+  return '';
+}
+
+function setupDraw({ code, names, students, roomRef, reload }) {
+  const body = $('drawBody'), sendBox = $('drawSendBox');
+  const current = Object.fromEntries(names.map(n => [n, (students[n] || {}).manito || '']));
+  const hadPairs = names.some(n => current[n]);
+  let mode = 'rand';
+  let pairs = {};            // 아직 보내지 않은 새 짝
+  let ready = false;
+
+  const resultTable = () => `<div class="table-wrap"><table class="pair-table">
+      <thead><tr><th>챙기는 학생</th><th></th><th>챙김 받는 친구 (마니또)</th></tr></thead>
+      <tbody>${names.map(n => `<tr><td><b>${esc(n)}</b></td><td aria-hidden="true">→</td><td>${mnSpan(pairs[n])}</td></tr>`).join('')}</tbody></table></div>
+    <p class="hint" style="margin:8px 0 0">결과는 아이들이 보지 않게 가려져 있어요. <b>●●●</b>을 누르면 그 이름만 보이고, 위 <b>학생 현황</b>의 [마니또 보기]를 누르면 모두 보여요.</p>`;
+
+  const renderSend = () => {
+    const err = ready && Object.values(pairs).some(Boolean) ? checkPairs(names, pairs) : '';
+    sendBox.innerHTML = ready && !checkPairs(names, pairs) ? `
+      <div class="send-box">
+        ${hadPairs ? `<label class="check"><input type="checkbox" id="wipeChat" checked><span>예전 짝끼리 주고받은 비밀 메시지 지우기 <span class="sub">(새 마니또가 볼 수 없게)</span></span></label>` : ''}
+        <button class="primary" id="drawSend">📨 학생들에게 보내기 (${names.length}명)</button>
+      </div>` : (err ? `<div class="msg">${esc(err)}</div>` : '');
+    if ($('drawSend')) $('drawSend').onclick = send;
+    applyMn();
+  };
+
+  const renderRand = () => {
+    body.innerHTML = `
+      <div class="draw-stage" id="stage">
+        <div class="draw-chips" id="chips" aria-hidden="true">${names.map((n, i) => `<span class="chip" style="--i:${i}">${esc(n)}</span>`).join('')}</div>
+        <p class="hint" style="margin:0" id="drawMsg">${names.length < 2 ? '학생이 2명 이상이어야 뽑을 수 있어요.' : '버튼을 누르면 이름표를 섞어서 짝을 정해요. 서로가 서로의 마니또가 되는 짝은 생기지 않아요.'}</p>
+        <button class="primary" id="doDraw"${names.length < 2 ? ' disabled' : ''}>🎲 ${ready ? '다시 뽑기' : '마니또 뽑기 시작'}</button>
+      </div>
+      <div id="drawResult">${ready ? resultTable() : ''}</div>`;
+    $('doDraw').onclick = runDraw;
+    renderSend();
+  };
+
+  const runDraw = () => {
+    const btn = $('doDraw'), chips = $('chips'), stage = $('stage');
+    btn.disabled = true;
+    $('drawResult').innerHTML = '';
+    ready = false; renderSend();
+    stage.classList.add('spinning');
+    $('drawMsg').textContent = '이름표를 섞고 있어요…';
+    let k = 0;
+    const steps = REDUCE ? 1 : 14;
+    const tick = () => {
+      // 이름표 순서를 계속 바꿔 섞는 모습
+      chips.innerHTML = shuffle(names).map((n, i) => `<span class="chip" style="--i:${i}">${esc(n)}</span>`).join('');
+      if (++k < steps) return setTimeout(tick, 110 + k * 12);
+      pairs = drawCycle(names);
+      ready = true;
+      stage.classList.remove('spinning'); stage.classList.add('done');
+      setTimeout(() => stage.classList.remove('done'), 900);
+      $('drawMsg').innerHTML = `✨ <b>${names.length}명</b>의 짝이 모두 정해졌어요! 마음에 들면 아래에서 보내 주세요.`;
+      btn.disabled = false; btn.textContent = '🎲 다시 뽑기';
+      $('drawResult').innerHTML = resultTable();
+      renderSend();
+    };
+    tick();
+  };
+
+  const renderHand = () => {
+    const err = checkPairs(names, pairs);
+    body.innerHTML = `
+      <p class="hint">학생마다 챙길 친구를 골라 주세요. 일부만 고르고 <b>빈 칸 무작위로 채우기</b>를 눌러도 돼요.
+        <br>⚠️ 고르는 동안에는 이름이 보이니, TV 화면 공유는 잠시 꺼 주세요.</p>
+      <div class="table-wrap"><table class="pair-table hand">
+        <thead><tr><th>챙기는 학생</th><th></th><th>챙김 받는 친구</th></tr></thead>
+        <tbody>${names.map(n => {
+          const cnt = names.filter(m => pairs[m] && pairs[m] === pairs[n]).length;
+          return `<tr${cnt > 1 ? ' class="bad"' : ''}><td><b>${esc(n)}</b></td><td aria-hidden="true">→</td>
+            <td><select data-giver="${esc(n)}" aria-label="${esc(n)}이(가) 챙길 친구"><option value="">— 골라 주세요 —</option>
+              ${names.filter(m => m !== n).map(m => `<option${pairs[n] === m ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select>
+              ${cnt > 1 ? '<span class="warn">겹쳐요</span>' : ''}</td></tr>`;
+        }).join('')}</tbody></table></div>
+      <div class="row" style="margin-top:10px">
+        <button class="ghost small" id="fillRest">🎲 빈 칸 무작위로 채우기</button>
+        <button class="ghost small" id="clearAll">모두 비우기</button>
+        ${hadPairs ? '<button class="ghost small" id="loadCur">지금 짝 불러오기</button>' : ''}</div>
+      <p class="hint" style="margin:8px 0 0">${err ? '' : '✅ 모든 학생의 짝이 정해졌어요.'}</p>`;
+    ready = true;
+    body.querySelectorAll('[data-giver]').forEach(sel => {
+      sel.onchange = () => { pairs[sel.dataset.giver] = sel.value; renderHand(); body.querySelector(`[data-giver="${CSS.escape(sel.dataset.giver)}"]`)?.focus(); };
+    });
+    $('fillRest').onclick = () => {
+      const r = fillRest(names, pairs);
+      if (!r) return toast('겹치는 짝을 먼저 고쳐 주세요');
+      pairs = r; renderHand(); toast('빈 칸을 채웠어요');
+    };
+    $('clearAll').onclick = () => { pairs = {}; renderHand(); };
+    if ($('loadCur')) $('loadCur').onclick = () => { pairs = { ...current }; renderHand(); };
+    renderSend();
+  };
+
+  const send = async () => {
+    const err = checkPairs(names, pairs);
+    if (err) return toast(err);
+    const wipe = !!$('wipeChat')?.checked;
+    const changed = names.filter(n => current[n] && current[n] !== pairs[n]).length;
+    if (!confirm(`${names.length}명에게 마니또 짝을 보낼까요?\n${changed ? `지금 마니또가 있는 학생 ${changed}명도 새 짝으로 바뀌어요.\n` : ''}${wipe ? '예전 비밀 메시지는 지워지고 되돌릴 수 없어요.\n' : ''}학생은 다음에 들어올 때 "나만 보기"에서 확인해요.`)) return;
+    $('drawSend').disabled = true; $('drawSend').textContent = '보내는 중…';
+    try {
+      if (wipe) {
+        const snaps = await Promise.all(names.map(n => F.getDocs(F.collection(db, 'rooms', code, 'students', n, 'chat'))));
+        const refs = snaps.flatMap(s => s.docs.map(d => d.ref));
+        for (let i = 0; i < refs.length; i += 400) {
+          const b = F.writeBatch(db);
+          refs.slice(i, i + 400).forEach(r => b.delete(r));
+          await b.commit();
+        }
+      }
+      const batch = F.writeBatch(db);
+      names.forEach(n => batch.set(F.doc(db, 'rooms', code, 'students', n), { manito: pairs[n], assignedAt: F.serverTimestamp() }, { merge: true }));
+      batch.update(roomRef, { assignMode: 'teacher' });
+      await batch.commit();
+      toast(`${names.length}명에게 마니또를 보냈어요 📨`);
+      reload();
+    } catch (e) {
+      toast(errText(e));
+      if ($('drawSend')) { $('drawSend').disabled = false; $('drawSend').textContent = '📨 학생들에게 보내기'; }
+    }
+  };
+
+  document.querySelectorAll('#drawCard .mode').forEach(b => {
+    b.onclick = () => {
+      if (b.dataset.mode === mode) return;
+      mode = b.dataset.mode;
+      document.querySelectorAll('#drawCard .mode').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+      if (mode === 'hand') { if (!ready) pairs = {}; renderHand(); }
+      else { ready = ready && !checkPairs(names, pairs); renderRand(); }
+    };
+  });
+  renderRand();
 }
 
 async function teacherRoom(code) {
@@ -774,13 +1021,13 @@ async function teacherRoom(code) {
       <td>${stickerCount[n] ? `🌟 ${stickerCount[n]}` : '<span class="no">–</span>'}</td>
       <td><div class="actions">
         <button class="ghost small praise" data-praise="${esc(n)}" title="이 학생에게 칭찬 스티커나 메시지를 보내요">🌟 칭찬</button>
-        <button class="ghost small" data-act="reset" data-name="${esc(n)}" title="마니또를 다시 고르게 해요">마니또 초기화</button>
+        <button class="ghost small" data-act="reset" data-name="${esc(n)}" title="이 학생의 마니또 짝을 지워요">마니또 초기화</button>
         <button class="ghost small" data-act="pin" data-name="${esc(n)}" title="새 비밀번호를 만들어요. 그 학생은 다시 로그인해야 해요">새 비밀번호</button>
         <button class="danger small" data-act="del" data-name="${esc(n)}">삭제</button></div></td></tr>`;
   };
 
   app.innerHTML = `
-    <header><div><h1><img class="pixel" src="img/bandi.webp" alt="">${esc(room.name)}</h1><div class="sub">학생 ${names.length}명 · 마니또 등록 ${regCount}명 · 오늘 미션 완료 ${todayDone}명 · 이번 주 미션 완료 ${weekDone}명</div></div>
+    <header><div>${room.school ? `<div class="sub school-line">🏫 ${esc(room.school)}</div>` : ''}<h1><img class="pixel" src="img/bandi.webp" alt="">${esc(room.name)}</h1><div class="sub">학생 ${names.length}명 · 마니또 등록 ${regCount}명 · 오늘 미션 완료 ${todayDone}명 · 이번 주 미션 완료 ${weekDone}명</div></div>
       <div class="head-right"><button class="ghost small" id="reload">새로 고침</button><button class="ghost small" id="back">내 반 목록</button></div></header>
 
     <div class="grid2">
@@ -795,6 +1042,14 @@ async function teacherRoom(code) {
           <option value="__custom"${DEFAULT_WEEKLY.includes(weekly) ? '' : ' selected'}>직접 쓰기…</option></select></div>
         <div class="row"><input type="text" id="wkTxt" class="grow" value="${esc(weekly)}"><button class="primary small" style="width:auto" id="wkSave">바꾸기</button></div>
       </div>
+    </div>
+
+    <div class="card"><h2>🏫 학교 · 반 정보</h2>
+      <form id="infoForm" class="info-form">
+        <div class="field"><label for="scIn">학교 이름</label><input type="text" id="scIn" maxlength="40" placeholder="예: 한빛초등학교" value="${esc(room.school || '')}"></div>
+        <div class="field"><label for="rnIn">반 이름</label><input type="text" id="rnIn" maxlength="40" required value="${esc(room.name || '')}"></div>
+        <button class="primary small" id="infoSave">저장</button></form>
+      <p class="hint" style="margin:0">학생 화면 맨 위와 비밀번호 쪽지에 함께 나와요.</p>
     </div>
 
     <div class="card"><div class="row" style="justify-content:space-between">
@@ -813,6 +1068,17 @@ async function teacherRoom(code) {
                      : '<p class="hint" style="margin:0">아직 학생이 없어요. 아래에서 명단을 넣어 주세요.</p>'}
     </div>
 
+    <div class="card has-char lime" id="drawCard">${CH('bani')}<h2>🎲 마니또 짝 정하기</h2>
+      <p class="hint">모든 학생이 친구 한 명을 몰래 챙기고, 또 한 명에게 챙김을 받아요.
+        짝을 정한 다음 <b>학생들에게 보내기</b>를 눌러야 학생 화면에 나타나요.</p>
+      <div class="row mode-tabs" role="group" aria-label="짝 정하는 방법">
+        <button class="ghost small seg mode" data-mode="rand" aria-pressed="true">🎲 무작위 뽑기</button>
+        <button class="ghost small seg mode" data-mode="hand" aria-pressed="false">✋ 선생님이 직접 짝 짓기</button>
+      </div>
+      <div id="drawBody"></div>
+      <div id="drawSendBox"></div>
+    </div>
+
     <div class="card has-char sun" id="sendCard">${CH('rimi', 'wiggle')}<h2>📢 메시지 · 🌟 칭찬 스티커</h2>
       <p class="hint">반 전체나 한 학생에게 보낼 수 있어요. 스티커를 고르면 학생 화면에 축하 팝업과 함께 스티커가 붙어요.</p>
       <div class="field"><label for="toSel">받는 사람</label><select id="toSel">
@@ -829,10 +1095,13 @@ async function teacherRoom(code) {
       <div id="tmBox"></div>
     </div>
 
-    <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px">
+    <div class="card" id="msgCard"><div class="row" style="justify-content:space-between;margin-bottom:8px">
         <h2 style="margin:0">💌 비밀 메시지 기록</h2>
-        <button class="ghost small" id="msgLoad">메시지 불러오기</button></div>
-      <div id="msgBox"><p class="hint" style="margin:0">학생들이 주고받은 메시지를 볼 수 있어요. 학생 화면에는 보낸 마니또 이름이 보이지 않아요.</p></div>
+        <div class="row"><select id="msgWho" aria-label="학생별로 보기" style="width:auto">
+            <option value="">👥 모든 학생</option>${names.map(n => `<option>${esc(n)}</option>`).join('')}</select>
+          <button class="ghost small" id="msgLoad">메시지 불러오기</button></div></div>
+      <div id="msgBox"><p class="hint" style="margin:0">학생들이 주고받은 메시지를 볼 수 있어요. 학생을 고르면 그 학생이 <b>보낸 메시지와 받은 메시지</b>만 모아 보여 줘요.
+        학생 화면에는 보낸 마니또 이름이 보이지 않아요.</p></div>
     </div>
 
     <div class="grid2">
@@ -869,6 +1138,51 @@ async function teacherRoom(code) {
   };
 
   const santaOf = b => names.filter(n => (students[n] || {}).manito === b).join(', ');
+  let allMsgs = null; // 한 번 불러오면 학생을 바꿔 골라도 다시 불러오지 않아요
+  const who = n => (n ? mnSpan(n) : '<span class="no">(마니또 없음)</span>');
+  const msgRow = (m, me) => {
+    const sn = santaOf(m.owner);
+    // fromSanta: 마니또 → 방 주인 / toSanta: 방 주인 → 마니또
+    const from = m.dir === 'fromSanta' ? sn : m.owner, to = m.dir === 'fromSanta' ? m.owner : sn;
+    const show = n => (n === me ? `<b>${esc(n)}</b>` : !me && n === m.owner ? esc(n) : who(n));
+    const pair = m.dir === 'fromSanta' ? `${show(from)} <span class="sub">(마니또)</span> → ${show(to)}` : `${show(from)} → ${show(to)} <span class="sub">(마니또)</span>`;
+    const isSent = m.dir === 'fromSanta' ? m.owner !== me : m.owner === me;
+    const kind = me ? `<td>${isSent ? '<span class="io out">📤 보냄</span>' : '<span class="io in">📥 받음</span>'}</td>` : '';
+    return `<tr>${kind}<td>${esc(hm(m.ms))}</td><td>${pair}</td><td style="white-space:normal;min-width:220px">${esc(m.text)}</td>
+      <td><button class="danger small" data-msg="${esc(m.owner)}/${esc(m.id)}">지우기</button></td></tr>`;
+  };
+  const msgTable = (list, me) => `<div class="table-wrap"><table>
+      <thead><tr>${me ? '<th>구분</th>' : ''}<th>시간</th><th>보낸 사람 → 받는 사람</th><th>내용</th><th></th></tr></thead>
+      <tbody>${list.map(m => msgRow(m, me)).join('')}</tbody></table></div>`;
+  const renderMsgs = () => {
+    const box = $('msgBox'), me = $('msgWho').value;
+    if (!allMsgs) return;
+    if (!me) {
+      box.innerHTML = allMsgs.length ? msgTable(allMsgs, '') : '<p class="hint" style="margin:0">아직 메시지가 없어요.</p>';
+    } else {
+      const target = (students[me] || {}).manito || '';
+      // ① 내가 챙기는 친구와 나눈 메시지 = 그 친구(target) 방  ② 나를 챙기는 마니또와 나눈 메시지 = 내(me) 방
+      const withTarget = target ? allMsgs.filter(m => m.owner === target) : [];
+      const withSanta = allMsgs.filter(m => m.owner === me);
+      const sent = withTarget.filter(m => m.dir === 'fromSanta').length + withSanta.filter(m => m.dir === 'toSanta').length;
+      const got = withTarget.length + withSanta.length - sent;
+      box.innerHTML = `
+        <div class="msg-sum"><b>${esc(me)}</b> · 📤 보낸 메시지 <b>${sent}</b>개 · 📥 받은 메시지 <b>${got}</b>개</div>
+        <h3 class="msg-h">🎁 ${esc(me)}이(가) 챙기는 친구 ${target ? who(target) : ''}와 나눈 메시지</h3>
+        ${withTarget.length ? msgTable(withTarget, me) : `<p class="hint">${target ? '아직 주고받은 메시지가 없어요.' : '아직 마니또 짝이 없어요.'}</p>`}
+        <h3 class="msg-h">💌 ${esc(me)}을(를) 챙겨 주는 마니또 ${who(santaOf(me))}와 나눈 메시지</h3>
+        ${withSanta.length ? msgTable(withSanta, me) : '<p class="hint">아직 주고받은 메시지가 없어요.</p>'}`;
+    }
+    applyMn();
+    box.querySelectorAll('[data-msg]').forEach(b => {
+      b.onclick = async () => {
+        if (!confirm('이 메시지를 지울까요? 학생 화면에서도 사라지고 되돌릴 수 없어요.')) return;
+        const [owner, id] = b.dataset.msg.split('/');
+        try { await F.deleteDoc(F.doc(db, 'rooms', code, 'students', owner, 'chat', id)); toast('메시지를 지웠어요'); loadMsgs(); }
+        catch (e) { toast(errText(e)); }
+      };
+    });
+  };
   const loadMsgs = async () => {
     const box = $('msgBox');
     $('msgLoad').disabled = true; box.innerHTML = '<p class="hint" style="margin:0">불러오는 중…</p>';
@@ -876,29 +1190,13 @@ async function teacherRoom(code) {
       const all = [];
       const snaps = await Promise.all(names.map(n => F.getDocs(F.collection(db, 'rooms', code, 'students', n, 'chat'))));
       snaps.forEach((snap, i) => snap.forEach(d => all.push({ owner: names[i], id: d.id, ms: atMs(d), ...d.data() })));
-      all.sort((a, b) => b.ms - a.ms);
-      box.innerHTML = all.length ? `<div class="table-wrap"><table>
-        <thead><tr><th>시간</th><th>보낸 사람 → 받는 사람</th><th>내용</th><th></th></tr></thead>
-        <tbody>${all.map(m => {
-          const sn = santaOf(m.owner);
-          const santa = sn ? mnSpan(sn) : '(마니또 없음)';
-          const pair = m.dir === 'fromSanta' ? `${santa} <span class="sub">(마니또)</span> → ${esc(m.owner)}` : `${esc(m.owner)} → ${santa} <span class="sub">(마니또)</span>`;
-          return `<tr><td>${esc(hm(m.ms))}</td><td>${pair}</td><td style="white-space:normal;min-width:240px">${esc(m.text)}</td>
-            <td><button class="danger small" data-msg="${esc(m.owner)}/${esc(m.id)}">지우기</button></td></tr>`;
-        }).join('')}</tbody></table></div>` : '<p class="hint" style="margin:0">아직 메시지가 없어요.</p>';
-      applyMn();
-      box.querySelectorAll('[data-msg]').forEach(b => {
-        b.onclick = async () => {
-          if (!confirm('이 메시지를 지울까요? 학생 화면에서도 사라지고 되돌릴 수 없어요.')) return;
-          const [owner, id] = b.dataset.msg.split('/');
-          try { await F.deleteDoc(F.doc(db, 'rooms', code, 'students', owner, 'chat', id)); toast('메시지를 지웠어요'); loadMsgs(); }
-          catch (e) { toast(errText(e)); }
-        };
-      });
+      allMsgs = all.sort((a, b) => b.ms - a.ms);
+      renderMsgs();
     } catch (e) { box.innerHTML = `<div class="msg">${esc(errText(e))}</div>`; }
     $('msgLoad').disabled = false; $('msgLoad').textContent = '다시 불러오기';
   };
   $('msgLoad').onclick = loadMsgs;
+  $('msgWho').onchange = () => (allMsgs ? renderMsgs() : loadMsgs());
 
   // ── 선생님 메시지 · 칭찬 스티커 보내기 ──
   document.querySelectorAll('[data-praise]').forEach(b => {
@@ -971,7 +1269,18 @@ async function teacherRoom(code) {
   };
   $('tmLoad').onclick = loadSent;
 
-  document.querySelectorAll('.seg').forEach(b => {
+  $('infoForm').onsubmit = async ev => {
+    ev.preventDefault();
+    const name = $('rnIn').value.trim(), school = $('scIn').value.trim();
+    if (!name) return toast('반 이름을 적어 주세요');
+    $('infoSave').disabled = true;
+    try { await F.updateDoc(roomRef, { name, school }); if (school) localStorage.setItem(SCHOOL_KEY, school); toast('학교 · 반 정보를 저장했어요'); reload(); }
+    catch (e) { $('infoSave').disabled = false; toast(errText(e)); }
+  };
+
+  setupDraw({ code, names, students, roomRef, reload });
+
+  document.querySelectorAll('[data-days]').forEach(b => {
     b.onclick = async () => {
       const d = Number(b.dataset.days);
       if (d === N) return;
@@ -979,13 +1288,12 @@ async function teacherRoom(code) {
     };
   });
 
-  // 마니또 이름: 평소에는 ●●●로 가리고, 누르면 30초 동안 보여요 (TV에 띄워도 안전하게)
+  // 마니또 이름: 평소에는 ●●●로 가려 둠 (TV에 띄워도 안전하게). [마니또 보기]로 모두, ●●●를 눌러 하나씩 볼 수 있어요
   const mnBtn = $('showMn');
   const setMn = on => {
     clearTimeout(mnTimer);
     if (mnBtn) { mnBtn.setAttribute('aria-pressed', String(on)); mnBtn.textContent = on ? '마니또 가리기' : '마니또 보기'; }
     applyMn();
-    if (on) mnTimer = setTimeout(() => setMn(false), 30000);
   };
   if (mnBtn) mnBtn.onclick = () => setMn(mnBtn.getAttribute('aria-pressed') !== 'true');
 
@@ -1002,7 +1310,7 @@ async function teacherRoom(code) {
 
   $('print').onclick = async () => {
     if (!names.length) return toast('학생이 없어요');
-    $('print').innerHTML = names.map(n => `<div class="slip"><img src="img/rimi.webp" alt=""><div class="t">🤫 ${esc(room.name)} 마니또</div><div class="n">${esc(n)}</div>
+    $('print').innerHTML = names.map(n => `<div class="slip"><img src="img/rimi.webp" alt=""><div class="t">🤫 ${esc([room.school, room.name].filter(Boolean).join(' '))} 마니또</div><div class="n">${esc(n)}</div>
       <div class="c">입장 코드 <b>${esc(code)}</b> · 나의 비밀번호</div><div class="p">${esc(secrets[n] || '----')}</div>
       <div class="w">다른 친구에게 절대 보여 주지 마세요!</div></div>`).join('');
     await Promise.all([...$('print').querySelectorAll('img')].map(i => i.decode().catch(() => {})));
@@ -1045,7 +1353,7 @@ async function teacherRoom(code) {
       const n = b.dataset.name, act = b.dataset.act;
       try {
         if (act === 'reset') {
-          if (!confirm(`${n} 학생의 마니또 등록을 지울까요?\n학생이 다음에 들어오면 마니또를 다시 골라요. (미션 기록은 남아요)`)) return;
+          if (!confirm(`${n} 학생의 마니또 등록을 지울까요?\n${room.assignMode === 'teacher' ? '아래 [마니또 짝 정하기]에서 새 짝을 정해 보내 주세요.' : '학생이 다음에 들어오면 마니또를 다시 골라요.'} (미션 기록은 남아요)`)) return;
           await F.setDoc(F.doc(db, 'rooms', code, 'students', n), { manito: null }, { merge: true });
           toast('마니또 등록을 지웠어요');
         } else if (act === 'pin') {
