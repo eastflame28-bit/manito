@@ -138,3 +138,13 @@ td.pin { font-variant-numeric: tabular-nums; font-weight: 800; letter-spacing: .
 }
 
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } * { transition: none !important; } }
+
+/* 비밀 메시지 */
+.chat-btns { display: grid; gap: 10px; }
+.chat-btns button { display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; min-height: 56px; }
+.badge { background: var(--pink); color: #fff; font-size: .78rem; font-weight: 800; padding: 3px 10px; border-radius: 999px; white-space: nowrap; }
+.chat { display: flex; flex-direction: column; gap: 10px; max-height: 50vh; overflow-y: auto; padding: 4px 2px 12px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
+.bubble { max-width: 82%; padding: 10px 14px; border-radius: 16px; white-space: pre-wrap; word-break: break-word; }
+.bubble.them { align-self: flex-start; background: #fdeef2; border-bottom-left-radius: 4px; }
+.bubble.me { align-self: flex-end; background: #e8eef4; border-bottom-right-radius: 4px; }
+.bubble .who { font-size: .75rem; font-weight: 800; color: var(--muted); margin-bottom: 2px; }

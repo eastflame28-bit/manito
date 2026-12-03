@@ -22,6 +22,18 @@ const STU_KEY = 'mn-student';
 
 let A, F, auth, db; // Firebase 모듈과 인스턴스
 let revealTimer = null;
+let chatOff = null; // 열려 있는 메시지 실시간 연결 끊기
+function stopChat() { if (chatOff) { chatOff(); chatOff = null; } }
+const atMs = d => { const a = d.data({ serverTimestamps: 'estimate' }).at; return a ? a.toMillis() : Date.now(); };
+const hm = ms => new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms));
+// 메시지방 두 개: target = 내가 챙기는 친구와, santa = 나를 챙겨 주는 마니또와
+const CHAT = {
+  target: { owner: ctx => ctx.stu.manito, mine: 'fromSanta', title: '🎁 내가 챙기는 친구에게', other: '친구', me: '나 (마니또)',
+    hint: '친구에게는 내 이름 대신 <b>"너의 마니또"</b>로만 보여요. 말투로 들키지 않게 조심해요 🤫' },
+  santa: { owner: ctx => ctx.name, mine: 'toSanta', title: '💌 나를 챙겨 주는 마니또에게', other: '🎁 나의 마니또', me: '나',
+    hint: '내 마니또가 누군지는 여기서도 보이지 않아요. 고마운 마음을 전해 봐요.' },
+};
+const chatCol = (ctx, mode) => F.collection(db, 'rooms', ctx.code, 'students', CHAT[mode].owner(ctx), 'chat');
 let failCount = 0, lockUntil = 0;
 
 /* ───────── 공통 도우미 ───────── */
@@ -195,6 +207,7 @@ function studentLogin(code, room, message) {
 }
 
 async function studentLoad(code, name) {
+  stopChat();
   setWide(false);
   app.innerHTML = '<p class="center">불러오는 중…</p>';
   try {
@@ -215,6 +228,7 @@ async function studentLoad(code, name) {
 
 async function studentLogout(code) {
   clearTimeout(revealTimer);
+  stopChat();
   try { if (auth.currentUser) await F.deleteDoc(F.doc(db, 'rooms', code, 'sessions', auth.currentUser.uid)); } catch (e) { /* 무시 */ }
   sessionStorage.removeItem(STU_KEY);
   await A.signOut(auth).catch(() => {});
@@ -277,6 +291,11 @@ function studentMain(ctx) {
       <div class="secret"><div><div class="hint" style="margin:0">${esc(ctx.name)}의 마니또</div>
         <div class="secret-name hidden" id="sn" aria-live="polite">●●●</div></div>
         <button class="ghost" id="reveal" aria-pressed="false">눌러서 보기</button></div></div>
+    <div class="card"><span class="tag navy">💌 비밀 메시지</span>
+      <div class="chat-btns">
+        <button class="ghost" id="chatTarget">🎁 내가 챙기는 친구에게<span class="badge" id="bd-target" hidden></span></button>
+        <button class="ghost" id="chatSanta">💌 나를 챙겨 주는 마니또에게<span class="badge" id="bd-santa" hidden></span></button>
+      </div></div>
     <div class="card"><span class="tag">이번 주 미션 · 모두 함께</span>
       <div class="mission">${esc(weekly || '선생님이 곧 알려 줄 거예요')}</div>
       ${weekly ? check('wk', weeklyDone, weeklyDone ? '이번 주 미션 완료!' : '이번 주 미션을 해냈으면 체크해요') : ''}</div>
@@ -291,6 +310,9 @@ function studentMain(ctx) {
 
   const ref = F.doc(db, 'rooms', ctx.code, 'students', ctx.name);
   $('out').onclick = () => studentLogout(ctx.code);
+  $('chatTarget').onclick = () => studentChat(ctx, 'target');
+  $('chatSanta').onclick = () => studentChat(ctx, 'santa');
+  showUnread(ctx);
 
   const sn = $('sn'), rv = $('reveal');
   const hide = () => { sn.textContent = '●●●'; sn.classList.add('hidden'); rv.textContent = '눌러서 보기'; rv.setAttribute('aria-pressed', 'false'); };
@@ -339,6 +361,77 @@ function studentMain(ctx) {
       clearInterval(tick); el.textContent = '?'; btn.disabled = false; btn.textContent = '🎲 오늘의 미션 뽑기';
       toast(errText(e));
     }
+  };
+}
+
+/* ───────── 학생: 비밀 메시지 ───────── */
+
+// 메인 화면의 "새 메시지" 숫자
+async function showUnread(ctx) {
+  for (const mode of ['target', 'santa']) {
+    try {
+      const seen = (ctx.stu.seen || {})[mode] || 0;
+      const snap = await F.getDocs(chatCol(ctx, mode));
+      const n = snap.docs.filter(d => d.data().dir !== CHAT[mode].mine && atMs(d) > seen).length;
+      const el = $('bd-' + mode);
+      if (el && n) { el.textContent = `새 메시지 ${n}`; el.hidden = false; }
+    } catch (e) { /* 숫자는 못 보여도 괜찮음 */ }
+  }
+}
+
+function studentChat(ctx, mode) {
+  stopChat();
+  const c = CHAT[mode];
+  app.innerHTML = `
+    <header><h1>${c.title}</h1><button class="ghost small" id="back">← 돌아가기</button></header>
+    <div class="card">
+      <p class="hint">${c.hint}</p>
+      <div class="chat" id="list" aria-live="polite"><p class="hint" style="margin:0">불러오는 중…</p></div>
+      <form id="f">
+        <textarea id="txt" maxlength="200" placeholder="따뜻한 말을 적어 봐요" style="min-height:90px" required></textarea>
+        <div class="row" style="justify-content:space-between;margin-top:8px">
+          <span class="stat" id="cnt">0 / 200</span>
+          <button class="primary" style="width:auto" id="send">보내기</button></div>
+      </form>
+      <p class="hint" style="margin:10px 0 0">👀 선생님도 메시지를 볼 수 있어요. 고운 말만 써요.</p>
+    </div>`;
+  $('back').onclick = () => studentLoad(ctx.code, ctx.name);
+  const txt = $('txt');
+  txt.oninput = () => { $('cnt').textContent = `${txt.value.length} / 200`; };
+  txt.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('f').requestSubmit(); };
+  txt.focus();
+
+  const col = chatCol(ctx, mode);
+  chatOff = F.onSnapshot(F.query(col, F.orderBy('at')), snap => {
+    const list = $('list');
+    if (!list) return;
+    if (!snap.size) { list.innerHTML = '<p class="hint" style="margin:0">아직 메시지가 없어요. 먼저 보내 볼까요?</p>'; return; }
+    let lastIn = 0;
+    list.innerHTML = snap.docs.map(d => {
+      const m = d.data(), ms = atMs(d), mine = m.dir === c.mine;
+      if (!mine) lastIn = Math.max(lastIn, ms);
+      return `<div class="bubble ${mine ? 'me' : 'them'}"><div class="who">${mine ? c.me : c.other} · ${esc(hm(ms))}</div><div>${esc(m.text)}</div></div>`;
+    }).join('');
+    list.scrollTop = list.scrollHeight;
+    // 읽음 표시 저장 (메인 화면의 "새 메시지" 숫자를 없애려고)
+    const seen = (ctx.stu.seen || {})[mode] || 0;
+    if (lastIn > seen) {
+      ctx.stu.seen = { ...(ctx.stu.seen || {}), [mode]: lastIn };
+      F.setDoc(F.doc(db, 'rooms', ctx.code, 'students', ctx.name), { seen: { [mode]: lastIn } }, { merge: true }).catch(() => {});
+    }
+  }, e => { const list = $('list'); if (list) list.innerHTML = `<div class="msg">${esc(errText(e))}</div>`; });
+
+  $('f').onsubmit = async ev => {
+    ev.preventDefault();
+    const text = txt.value.trim();
+    if (!text) return;
+    $('send').disabled = true;
+    try {
+      await F.addDoc(col, { dir: c.mine, text, at: F.serverTimestamp() });
+      txt.value = ''; $('cnt').textContent = '0 / 200';
+      toast('보냈어요 💌');
+    } catch (e) { toast(errText(e)); }
+    $('send').disabled = false; txt.focus();
   };
 }
 
@@ -477,6 +570,12 @@ async function teacherRoom(code) {
                      : '<p class="hint" style="margin:0">아직 학생이 없어요. 아래에서 명단을 넣어 주세요.</p>'}
     </div>
 
+    <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <h2 style="margin:0">💌 비밀 메시지 기록</h2>
+        <button class="ghost small" id="msgLoad">메시지 불러오기</button></div>
+      <div id="msgBox"><p class="hint" style="margin:0">학생들이 주고받은 메시지를 볼 수 있어요. 학생 화면에는 보낸 마니또 이름이 보이지 않아요.</p></div>
+    </div>
+
     <div class="grid2">
       <div class="card"><h2>학생 추가</h2>
         <p class="hint">한 줄에 한 명씩 이름을 넣으면 비밀번호가 자동으로 만들어져요.<br>이미 나눠 준 비밀번호가 있으면 <b>이름 [띄어쓰기] 비밀번호</b>로 넣어요. (예: 김나윤 9763)</p>
@@ -509,6 +608,36 @@ async function teacherRoom(code) {
     if (!list.length) return toast('미션을 한 개 이상 적어 주세요');
     try { await F.updateDoc(roomRef, { missions: list }); toast(`미션 ${list.length}개를 저장했어요`); } catch (e) { toast(errText(e)); }
   };
+
+  const santaOf = b => names.filter(n => (students[n] || {}).manito === b).join(', ');
+  const loadMsgs = async () => {
+    const box = $('msgBox');
+    $('msgLoad').disabled = true; box.innerHTML = '<p class="hint" style="margin:0">불러오는 중…</p>';
+    try {
+      const all = [];
+      const snaps = await Promise.all(names.map(n => F.getDocs(F.collection(db, 'rooms', code, 'students', n, 'chat'))));
+      snaps.forEach((snap, i) => snap.forEach(d => all.push({ owner: names[i], id: d.id, ms: atMs(d), ...d.data() })));
+      all.sort((a, b) => b.ms - a.ms);
+      box.innerHTML = all.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>시간</th><th>보낸 사람 → 받는 사람</th><th>내용</th><th></th></tr></thead>
+        <tbody>${all.map(m => {
+          const santa = santaOf(m.owner) || '(마니또 없음)';
+          const pair = m.dir === 'fromSanta' ? `${esc(santa)} <span class="sub">(마니또)</span> → ${esc(m.owner)}` : `${esc(m.owner)} → ${esc(santa)} <span class="sub">(마니또)</span>`;
+          return `<tr><td>${esc(hm(m.ms))}</td><td>${pair}</td><td style="white-space:normal;min-width:240px">${esc(m.text)}</td>
+            <td><button class="danger small" data-msg="${esc(m.owner)}/${esc(m.id)}">지우기</button></td></tr>`;
+        }).join('')}</tbody></table></div>` : '<p class="hint" style="margin:0">아직 메시지가 없어요.</p>';
+      box.querySelectorAll('[data-msg]').forEach(b => {
+        b.onclick = async () => {
+          if (!confirm('이 메시지를 지울까요? 학생 화면에서도 사라지고 되돌릴 수 없어요.')) return;
+          const [owner, id] = b.dataset.msg.split('/');
+          try { await F.deleteDoc(F.doc(db, 'rooms', code, 'students', owner, 'chat', id)); toast('메시지를 지웠어요'); loadMsgs(); }
+          catch (e) { toast(errText(e)); }
+        };
+      });
+    } catch (e) { box.innerHTML = `<div class="msg">${esc(errText(e))}</div>`; }
+    $('msgLoad').disabled = false; $('msgLoad').textContent = '다시 불러오기';
+  };
+  $('msgLoad').onclick = loadMsgs;
 
   const pinBtn = $('showPins');
   pinBtn.onclick = () => {
@@ -574,8 +703,9 @@ async function teacherRoom(code) {
           await F.setDoc(F.doc(db, 'rooms', code, 'secrets', n), { pin });
           toast(`${n}의 새 비밀번호: ${pin}`);
         } else if (act === 'del') {
-          if (!confirm(`${n} 학생을 명단에서 지울까요?\n이 학생의 마니또와 미션 기록도 함께 지워지고, 되돌릴 수 없어요.`)) return;
+          if (!confirm(`${n} 학생을 명단에서 지울까요?\n이 학생의 마니또, 미션 기록, 받은 메시지도 함께 지워지고, 되돌릴 수 없어요.`)) return;
           const batch = F.writeBatch(db);
+          (await F.getDocs(F.collection(db, 'rooms', code, 'students', n, 'chat'))).forEach(d => batch.delete(d.ref));
           batch.delete(F.doc(db, 'rooms', code, 'secrets', n));
           batch.delete(F.doc(db, 'rooms', code, 'students', n));
           batch.update(roomRef, { students: F.arrayRemove(n) });
