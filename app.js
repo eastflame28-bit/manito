@@ -28,9 +28,9 @@ const atMs = d => { const a = d.data({ serverTimestamps: 'estimate' }).at; retur
 const hm = ms => new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms));
 // 메시지방 두 개: target = 내가 챙기는 친구와, santa = 나를 챙겨 주는 마니또와
 const CHAT = {
-  target: { owner: ctx => ctx.stu.manito, mine: 'fromSanta', title: '🎁 내가 챙기는 친구에게', other: '친구', me: '나 (마니또)',
+  target: { owner: ctx => ctx.stu.manito, mine: 'fromSanta', title: '내가 챙기는 친구에게', other: '친구', me: '나 (마니또)',
     hint: '친구에게는 내 이름 대신 <b>"너의 마니또"</b>로만 보여요. 말투로 들키지 않게 조심해요 🤫' },
-  santa: { owner: ctx => ctx.name, mine: 'toSanta', title: '💌 나를 챙겨 주는 마니또에게', other: '🎁 나의 마니또', me: '나',
+  santa: { owner: ctx => ctx.name, mine: 'toSanta', title: '나를 챙겨 주는 마니또에게', other: '🎁 나의 마니또', me: '나',
     hint: '내 마니또가 누군지는 여기서도 보이지 않아요. 고마운 마음을 전해 봐요.' },
 };
 const chatCol = (ctx, mode) => F.collection(db, 'rooms', ctx.code, 'students', CHAT[mode].owner(ctx), 'chat');
@@ -70,6 +70,8 @@ function newPin(used) {
   return p;
 }
 function cleanName(n) { return String(n).replace(/[\/\\]/g, '').trim(); }
+const CH = (n, cls = '') => `<img class="char ${cls}" src="img/${n}.webp" alt="">`;
+const LOADING = '<div class="center"><img src="img/bandi.webp" alt="">불러오는 중…</div>';
 const rulesHtml = () => `<div class="rules"><b>마니또 규칙</b><ol>
   <li>나를 밝히지 않아요. (들키지 않는 게 포인트!)</li>
   <li>정해진 미션을 해결하며 친구를 슬며시 도와줘요.</li>
@@ -109,10 +111,11 @@ async function boot() {
 function home() {
   setWide(false);
   app.innerHTML = `
-    <header><h1>우리 반 마니또</h1></header>
+    <div class="hero"><img src="img/friends.webp" alt="반이, 올이, 림이"><h1 style="justify-content:center;font-size:2rem">우리 반 마니또</h1>
+      <p>몰래 챙기고, 따뜻하게 응원해요</p></div>
     <div class="big-choice">
-      <button class="primary" id="goStudent">🧒 학생으로 들어가기<small>선생님이 알려 준 입장 코드가 필요해요</small></button>
-      <button class="ghost" id="goTeacher">👩‍🏫 선생님 로그인<small>구글 계정으로 내 반을 만들고 관리해요</small></button>
+      <button class="primary" id="goStudent"><img src="img/oli.webp" alt=""><span>학생으로 들어가기<small>선생님이 알려 준 입장 코드가 필요해요</small></span></button>
+      <button class="ghost" id="goTeacher"><img class="pixel" src="img/bandi.webp" alt=""><span>선생님 로그인<small>구글 계정으로 내 반을 만들고 관리해요</small></span></button>
     </div>
     <div style="height:18px"></div>${rulesHtml()}`;
   $('goStudent').onclick = () => studentCode();
@@ -132,8 +135,8 @@ function studentCode(message) {
   setWide(false);
   app.innerHTML = `
     <header><h1>우리 반 마니또</h1><button class="ghost small" id="back">처음으로</button></header>
-    <div class="card">
-      <span class="tag navy">1단계 · 우리 반 입장</span>
+    <div class="card has-char lime">${CH('bani', 'wiggle')}
+      <span class="tag lime">1단계 · 우리 반 입장</span>
       <p style="margin:4px 0 16px;font-weight:700;font-size:1.1rem">선생님이 알려 준 입장 코드를 넣어요.</p>
       <div id="err">${message ? `<div class="msg">${esc(message)}</div>` : ''}</div>
       <form id="f"><div class="field"><label for="code">입장 코드 (6자리)</label>
@@ -164,8 +167,8 @@ function studentLogin(code, room, message) {
   if (!names.length) { studentCode('선생님이 아직 학생 명단을 넣지 않았어요.'); return; }
   app.innerHTML = `
     <header><h1>${esc(room.name || '우리 반 마니또')}</h1><button class="ghost small" id="back">다른 반</button></header>
-    <div class="card">
-      <span class="tag navy">2단계 · 나 확인</span>
+    <div class="card has-char coral">${CH('oli', 'wiggle')}
+      <span class="tag">2단계 · 나 확인</span>
       <p style="margin:4px 0 16px;font-weight:700;font-size:1.1rem">이름을 고르고 쪽지의 비밀번호를 넣어요.</p>
       <div id="err">${message ? `<div class="msg">${esc(message)}</div>` : ''}</div>
       <form id="f">
@@ -209,7 +212,7 @@ function studentLogin(code, room, message) {
 async function studentLoad(code, name) {
   stopChat();
   setWide(false);
-  app.innerHTML = '<p class="center">불러오는 중…</p>';
+  app.innerHTML = LOADING;
   try {
     const [r, s] = await Promise.all([
       F.getDoc(F.doc(db, 'rooms', code)),
@@ -240,8 +243,8 @@ function studentRegister(ctx) {
   const others = (ctx.room.students || []).filter(n => n !== ctx.name);
   app.innerHTML = `
     <header><h1>${esc(ctx.room.name || '우리 반 마니또')}</h1><button class="ghost small" id="out">나가기</button></header>
-    <div class="card">
-      <span class="tag navy">처음 한 번만</span>
+    <div class="card has-char sun">${CH('rimi', 'wiggle')}
+      <span class="tag sun">처음 한 번만</span>
       <p style="margin:4px 0 16px;font-weight:700;font-size:1.1rem">${esc(ctx.name)}, 제비뽑기로 뽑은 친구를 골라 주세요.</p>
       <div id="err"></div>
       <form id="f">
@@ -287,19 +290,19 @@ function studentMain(ctx) {
   app.innerHTML = `
     <header><h1>${esc(room.name || '우리 반 마니또')}</h1>
       <div class="head-right"><span class="day-badge">${dayNo}일차</span><button class="ghost small" id="out">나가기</button></div></header>
-    <div class="card"><span class="tag navy">🔒 나만 보기</span>
+    <div class="card has-char">${CH('didi', 'pixel wiggle')}<span class="tag navy">🔒 나만 보기</span>
       <div class="secret"><div><div class="hint" style="margin:0">${esc(ctx.name)}의 마니또</div>
         <div class="secret-name hidden" id="sn" aria-live="polite">●●●</div></div>
         <button class="ghost" id="reveal" aria-pressed="false">눌러서 보기</button></div></div>
-    <div class="card"><span class="tag navy">💌 비밀 메시지</span>
+    <div class="card has-char coral">${CH('oli')}<span class="tag navy">💌 비밀 메시지</span>
       <div class="chat-btns">
         <button class="ghost" id="chatTarget">🎁 내가 챙기는 친구에게<span class="badge" id="bd-target" hidden></span></button>
         <button class="ghost" id="chatSanta">💌 나를 챙겨 주는 마니또에게<span class="badge" id="bd-santa" hidden></span></button>
       </div></div>
-    <div class="card"><span class="tag">이번 주 미션 · 모두 함께</span>
+    <div class="card has-char lime">${CH('bani')}<span class="tag lime">이번 주 미션 · 모두 함께</span>
       <div class="mission">${esc(weekly || '선생님이 곧 알려 줄 거예요')}</div>
       ${weekly ? check('wk', weeklyDone, weeklyDone ? '이번 주 미션 완료!' : '이번 주 미션을 해냈으면 체크해요') : ''}</div>
-    <div class="card"><span class="tag">오늘의 미션 · ${esc(md(today))}</span>
+    <div class="card has-char sun" id="dailyCard">${CH('rimi', 'wiggle')}<span class="tag sun">오늘의 미션 · ${esc(md(today))}</span>
       ${t ? `<div class="mission" id="tm">${esc(t.mission)}</div>${check('td', t.done, t.done ? '완료했어요!' : '오늘 미션을 했으면 체크해요')}`
           : `<p class="hint">하루에 한 번, 오늘 할 미션을 뽑아요.</p><div class="mission" id="tm" aria-live="polite">?</div><button class="primary" id="draw">🎲 오늘의 미션 뽑기</button>`}</div>
     <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:6px">
@@ -343,7 +346,7 @@ function studentMain(ctx) {
 
   if ($('draw')) $('draw').onclick = async () => {
     const btn = $('draw'), el = $('tm');
-    btn.disabled = true; btn.textContent = '두근두근…';
+    btn.disabled = true; btn.textContent = '두근두근…'; $('dailyCard').classList.add('drawing');
     const all = (room.missions && room.missions.length) ? room.missions : DEFAULT_DAILY;
     const used = new Set(hist.map(d => d.mission));
     let pool = all.filter(m => !used.has(m));
@@ -358,7 +361,7 @@ function studentMain(ctx) {
       setTimeout(() => { clearInterval(tick); toast('오늘의 미션이 정해졌어요!'); studentLoad(ctx.code, ctx.name); },
         Math.max(0, (reduce ? 0 : 1400) - (Date.now() - started)));
     } catch (e) {
-      clearInterval(tick); el.textContent = '?'; btn.disabled = false; btn.textContent = '🎲 오늘의 미션 뽑기';
+      clearInterval(tick); $('dailyCard').classList.remove('drawing'); el.textContent = '?'; btn.disabled = false; btn.textContent = '🎲 오늘의 미션 뽑기';
       toast(errText(e));
     }
   };
@@ -383,7 +386,7 @@ function studentChat(ctx, mode) {
   stopChat();
   const c = CHAT[mode];
   app.innerHTML = `
-    <header><h1>${c.title}</h1><button class="ghost small" id="back">← 돌아가기</button></header>
+    <header><h1><img src="img/oli.webp" alt="">${c.title}</h1><button class="ghost small" id="back">← 돌아가기</button></header>
     <div class="card">
       <p class="hint">${c.hint}</p>
       <div class="chat" id="list" aria-live="polite"><p class="hint" style="margin:0">불러오는 중…</p></div>
@@ -451,7 +454,7 @@ async function teacherLogin() {
 async function teacherHome() {
   setWide(false);
   const u = auth.currentUser;
-  app.innerHTML = '<p class="center">불러오는 중…</p>';
+  app.innerHTML = LOADING;
   let rooms = [];
   try {
     const q = F.query(F.collection(db, 'rooms'), F.where('ownerUid', '==', u.uid));
@@ -462,13 +465,13 @@ async function teacherHome() {
     return;
   }
   app.innerHTML = `
-    <header><div><h1>선생님 화면</h1><div class="sub">${esc(u.email || '')}</div></div>
+    <header><div><h1><img class="pixel" src="img/bandi.webp" alt="">선생님 화면</h1><div class="sub">${esc(u.email || '')}</div></div>
       <button class="ghost small" id="out">로그아웃</button></header>
-    <div class="card"><h2>내 반</h2>
+    <div class="card has-char">${CH('friends')}<h2>내 반</h2>
       ${rooms.length ? `<div class="room-list">${rooms.map(r => `<button class="room-item" data-code="${esc(r.code)}"><span><b>${esc(r.name)}</b><br><span class="sub">학생 ${(r.students || []).length}명</span></span><span class="sub">입장 코드 ${esc(r.code)} ›</span></button>`).join('')}</div>`
                      : '<p class="hint" style="margin:0">아직 만든 반이 없어요. 아래에서 만들어 주세요.</p>'}
     </div>
-    <div class="card"><h2>새 반 만들기</h2>
+    <div class="card lime"><h2>새 반 만들기</h2>
       <form id="f" class="row"><input type="text" id="rn" class="grow" placeholder="예: 4학년 1반" required>
         <button class="primary" style="width:auto" id="btn">만들기</button></form>
       <p class="hint" style="margin:10px 0 0">만들면 학생 입장 코드가 자동으로 생겨요.</p>
@@ -500,7 +503,7 @@ async function teacherHome() {
 
 async function teacherRoom(code) {
   setWide(true);
-  app.innerHTML = '<p class="center">불러오는 중…</p>';
+  app.innerHTML = LOADING;
   let room, secrets = {}, students = {};
   try {
     const roomRef = F.doc(db, 'rooms', code);
@@ -543,7 +546,7 @@ async function teacherRoom(code) {
   };
 
   app.innerHTML = `
-    <header><div><h1>${esc(room.name)}</h1><div class="sub">학생 ${names.length}명 · 마니또 등록 ${regCount}명 · 오늘 미션 완료 ${todayDone}명 · 이번 주 미션 완료 ${weekDone}명</div></div>
+    <header><div><h1><img class="pixel" src="img/bandi.webp" alt="">${esc(room.name)}</h1><div class="sub">학생 ${names.length}명 · 마니또 등록 ${regCount}명 · 오늘 미션 완료 ${todayDone}명 · 이번 주 미션 완료 ${weekDone}명</div></div>
       <div class="head-right"><button class="ghost small" id="reload">새로 고침</button><button class="ghost small" id="back">내 반 목록</button></div></header>
 
     <div class="grid2">
@@ -650,11 +653,12 @@ async function teacherRoom(code) {
     });
   };
 
-  $('print').onclick = () => {
+  $('print').onclick = async () => {
     if (!names.length) return toast('학생이 없어요');
-    $('print').innerHTML = names.map(n => `<div class="slip"><div class="t">🤫 ${esc(room.name)} 마니또</div><div class="n">${esc(n)}</div>
+    $('print').innerHTML = names.map(n => `<div class="slip"><img src="img/rimi.webp" alt=""><div class="t">🤫 ${esc(room.name)} 마니또</div><div class="n">${esc(n)}</div>
       <div class="c">입장 코드 <b>${esc(code)}</b> · 나의 비밀번호</div><div class="p">${esc(secrets[n] || '----')}</div>
       <div class="w">다른 친구에게 절대 보여 주지 마세요!</div></div>`).join('');
+    await Promise.all([...$('print').querySelectorAll('img')].map(i => i.decode().catch(() => {})));
     window.print();
   };
 
