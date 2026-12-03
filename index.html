@@ -5,10 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>우리 반 마니또</title>
 <link rel="icon" href="img/rimi.webp">
+<link rel="preload" as="image" href="img/bani.webp">
+<link rel="preload" as="image" href="img/oli.webp">
+<link rel="preload" as="image" href="img/rimi.webp">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div class="wrap" id="app"><div class="center"><img src="img/bandi.webp" alt="">불러오는 중…</div></div>
+<!-- 입장 화면: 캐릭터와 글자가 위에서 하나씩 통통 떨어져요 (눌러서 건너뛰기) -->
+<div id="splash" role="img" aria-label="우리 반 마니또">
+  <div class="sp-chars">
+    <img class="sp-c c-bani" src="img/bani.webp" alt="">
+    <img class="sp-c c-oli" src="img/oli.webp" alt="">
+    <img class="sp-c c-rimi" src="img/rimi.webp" alt="">
+  </div>
+  <div class="sp-title"><span style="--i:0">우</span><span style="--i:1">리</span><i></i><span style="--i:2">반</span><i></i><span style="--i:3">마</span><span style="--i:4">니</span><span style="--i:5">또</span></div>
+  <p class="sp-sub">몰래 챙기고, 따뜻하게 응원해요</p>
+</div>
+<div class="wrap" id="app"></div>
 <div id="print" aria-hidden="true"></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="app.js"></script>

@@ -72,14 +72,73 @@ function newPin(used) {
 function cleanName(n) { return String(n).replace(/[\/\\]/g, '').trim(); }
 const CH = (n, cls = '') => `<img class="char ${cls}" src="img/${n}.webp" alt="">`;
 const LOADING = '<div class="center"><img src="img/bandi.webp" alt="">불러오는 중…</div>';
+const RULES = [
+  ['나를 밝히지 않아요.', '들키지 않는 게 포인트!'],
+  ['정해진 미션을 해결하며 친구를 슬며시 도와줘요.', ''],
+  ['돈이나 비싼 선물은 주지 않아요.', '마음을 담은 편지가 최고예요.'],
+  ['다른 친구의 마니또를 알게 되어도 비밀을 꼭 지켜요.', ''],
+];
 const rulesHtml = () => `<div class="rules"><b>마니또 규칙</b><ol>
-  <li>나를 밝히지 않아요. (들키지 않는 게 포인트!)</li>
-  <li>정해진 미션을 해결하며 친구를 슬며시 도와줘요.</li>
-  <li>돈이나 비싼 선물은 주지 않아요. 마음을 담은 편지가 최고예요.</li>
-  <li>다른 친구의 마니또를 알게 되어도 비밀을 꼭 지켜요.</li></ol></div>`;
+  ${RULES.map(([a, b]) => `<li>${a}${b ? ` ${b}` : ''}</li>`).join('')}</ol></div>`;
+
+/* ───────── 입장 화면 (스플래시) ───────── */
+const REDUCE = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function hideSplash() {
+  const sp = $('splash');
+  if (!sp || sp.classList.contains('out')) return;
+  sp.classList.add('out');
+  setTimeout(() => sp.remove(), 500);
+  document.removeEventListener('keydown', hideSplash);
+}
+function startSplash() {
+  const sp = $('splash');
+  if (!sp) return;
+  sp.onclick = hideSplash;                       // 눌러서 건너뛰기
+  document.addEventListener('keydown', hideSplash); // 아무 키나 눌러도 건너뛰기
+  setTimeout(hideSplash, REDUCE ? 700 : 2900);
+}
+
+/* ───────── 마니또 규칙 팝업 (오늘 더 이상 보지 않기) ───────── */
+const RULES_KEY = 'mn-rules-hidden-day';
+function showRulesPopup(after) {
+  let hiddenDay = '';
+  try { hiddenDay = localStorage.getItem(RULES_KEY) || ''; } catch (e) { /* 저장 못 해도 괜찮음 */ }
+  if (hiddenDay === todayKST()) { if (after) after(); return; }
+  const back = document.activeElement;
+  const el = document.createElement('div');
+  el.className = 'modal';
+  el.innerHTML = `
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="rulesTitle">
+      ${CH('rimi', 'wiggle')}
+      <span class="tag">시작하기 전에 꼭!</span>
+      <h2 class="modal-title" id="rulesTitle">마니또 규칙</h2>
+      <ol class="big-rules">${RULES.map(([a, b], i) => `<li style="--i:${i}"><b>${i + 1}</b><span>${a}${b ? `<small>${b}</small>` : ''}</span></li>`).join('')}</ol>
+      <div class="modal-actions">
+        <button class="primary" id="rulesOk">알겠어요!</button>
+        <button class="ghost small" id="rulesHide">오늘 더 이상 보지 않기</button>
+      </div>
+    </div>`;
+  document.body.appendChild(el);
+  const ok = el.querySelector('#rulesOk'), hide = el.querySelector('#rulesHide');
+  const close = hideToday => {
+    if (hideToday) { try { localStorage.setItem(RULES_KEY, todayKST()); } catch (e) { /* 무시 */ } }
+    document.removeEventListener('keydown', onKey);
+    el.classList.add('out');                 // 아래로 쑥 내려가며 닫힘
+    setTimeout(() => { el.remove(); if (after) after(); else if (back && back.focus) back.focus(); }, REDUCE ? 0 : 450);
+  };
+  const onKey = e => {
+    if (e.key === 'Escape') { e.preventDefault(); close(false); }
+    if (e.key === 'Tab') { e.preventDefault(); (document.activeElement === ok ? hide : ok).focus(); } // 팝업 안에서만 이동
+  };
+  document.addEventListener('keydown', onKey);
+  ok.onclick = () => close(false);
+  hide.onclick = () => close(true);
+  ok.focus();
+}
 
 /* ───────── 시작 ───────── */
 async function boot() {
+  startSplash();
   if (!firebaseConfig.projectId) {
     app.innerHTML = '<div class="msg">아직 Firebase 설정이 비어 있어요. firebase-config.js에 프로젝트 설정 값을 넣어 주세요.</div>';
     return;
@@ -116,9 +175,8 @@ function home() {
     <div class="big-choice">
       <button class="primary" id="goStudent"><img src="img/oli.webp" alt=""><span>학생으로 들어가기<small>선생님이 알려 준 입장 코드가 필요해요</small></span></button>
       <button class="ghost" id="goTeacher"><img class="pixel" src="img/bandi.webp" alt=""><span>선생님 로그인<small>구글 계정으로 내 반을 만들고 관리해요</small></span></button>
-    </div>
-    <div style="height:18px"></div>${rulesHtml()}`;
-  $('goStudent').onclick = () => studentCode();
+    </div>`;
+  $('goStudent').onclick = () => { studentCode(); showRulesPopup(() => $('code') && $('code').focus()); };
   $('goTeacher').onclick = () => teacherLogin();
 }
 
@@ -179,7 +237,7 @@ function studentLogin(code, room, message) {
         <button class="primary" id="btn">들어가기</button>
       </form>
       <p class="hint" style="margin:12px 0 0">🔒 비밀번호는 다른 친구에게 보여 주지 마세요.</p>
-    </div>${rulesHtml()}`;
+    </div>`;
   $('back').onclick = () => studentCode();
   $('f').onsubmit = async ev => {
     ev.preventDefault();
